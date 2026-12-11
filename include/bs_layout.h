@@ -29,6 +29,7 @@ typedef struct {
     bs_slot_type_t type;
     bs_expansion_mode_t expansion_mode;
     int expansion_depth;
+    bool visible;
     bs_rect_t slot_rect;
     bs_rect_t bounds_rect;
     size_t total_cards;

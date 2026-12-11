@@ -277,8 +277,7 @@
         return 1;
     }
 
-    BSGameController *ctrl = [[BSGameController alloc] initWithGamesDirectory:gamesDir];
-    ctrl.headlessTestMode = YES;
+    BSGameController *ctrl = [[BSGameController alloc] initWithGamesDirectory:gamesDir headlessTestMode:YES];
     if (![ctrl loadGame:gameID seed:42ULL]) {
         fprintf(stderr, "FAIL: Controller failed loading '%s'\n", gameID.UTF8String);
         bs_engine_destroy(eng);
@@ -311,13 +310,12 @@
         return 1;
     }
 
-    BSGameController *ctrl = [[BSGameController alloc] initWithGamesDirectory:gamesDir];
-    ctrl.headlessTestMode = YES;
+    BSGameController *ctrl = [[BSGameController alloc] initWithGamesDirectory:gamesDir headlessTestMode:YES];
     self.gameController = ctrl;
     [self buildMainMenuForController:ctrl];
     [ctrl.boardView setFrameSize:NSMakeSize(1120, 668)];
 
-    /* 1. Klondike: stock click, double-click guard, legal drag-move, rejection, hint, undo/redo, draw-3 redeal */
+    /* 1. Klondike: stock click, rapid stock clickCount=2 fallthrough, qualified Ace double-click, drag-drop, controller rejection, hint, undo/redo, draw-3 redeal */
     if (![ctrl loadGame:@"klondike" seed:1ULL]) {
         fprintf(stderr, "FAIL [klondike]: load failed\n");
         return 1;
@@ -334,36 +332,57 @@
     }
     bs_options_free(kopts, kcount);
 
-    /* Find a seed where Klondike has a legal tableau->foundation or tableau->tableau drag move */
-    uint64_t klondikeSeed = 1ULL;
+    /* Find a seed where Klondike has BOTH an exposed tableau Ace (for qualified double-click)
+       AND a separate legal tableau move (for drag-drop). */
+    uint64_t klondikeSeed = 0;
+    int aceSlotID = -1;
     int legalSrc = -1, legalDst = -1;
-    for (uint64_t s = 1; s <= 40; ++s) {
+    for (uint64_t s = 1; s <= 100 && klondikeSeed == 0; ++s) {
         [ctrl loadGame:@"klondike" seed:s];
         const bs_engine_t *eng = [ctrl engineHandle];
         size_t sc = bs_engine_get_slot_count(eng);
-        for (size_t i = 2; i < sc && legalSrc < 0; ++i) {
+        int foundAce = -1;
+        for (size_t i = 0; i < sc; ++i) {
+            const bs_slot_t *sl = bs_engine_get_slot(eng, i);
+            if (sl && sl->type == BS_SLOT_TABLEAU && sl->card_count > 0) {
+                bs_card_t top = sl->cards[sl->card_count - 1u];
+                if (bs_card_face_up(top) && bs_card_rank(top) == 1) {
+                    foundAce = sl->id;
+                    break;
+                }
+            }
+        }
+        if (foundAce < 0) continue;
+
+        int candSrc = -1, candDst = -1;
+        for (size_t i = 2; i < sc && candSrc < 0; ++i) {
             const bs_slot_t *src = bs_engine_get_slot(eng, i);
-            if (!src || src->card_count == 0) continue;
+            if (!src || src->card_count == 0 || src->id == foundAce) continue;
             bool dragOk = false;
             bs_engine_drag_valid((bs_engine_t *)eng, src->id, 1, &dragOk);
             if (!dragOk) continue;
             for (size_t j = 2; j < sc; ++j) {
                 if (i == j) continue;
                 const bs_slot_t *dst = bs_engine_get_slot(eng, j);
+                if (dst->id == foundAce) continue;
                 bool dropOk = false;
                 bs_engine_drop_valid((bs_engine_t *)eng, src->id, dst->id, 1, &dropOk);
                 if (dropOk) {
-                    legalSrc = src->id;
-                    legalDst = dst->id;
-                    klondikeSeed = s;
+                    candSrc = src->id;
+                    candDst = dst->id;
                     break;
                 }
             }
         }
-        if (legalSrc >= 0) break;
+        if (candSrc >= 0) {
+            klondikeSeed = s;
+            aceSlotID = foundAce;
+            legalSrc = candSrc;
+            legalDst = candDst;
+        }
     }
-    if (legalSrc < 0) {
-        fprintf(stderr, "FAIL [klondike]: could not find legal move in seeds 1..40\n");
+    if (klondikeSeed == 0 || aceSlotID < 0 || legalSrc < 0) {
+        fprintf(stderr, "FAIL [klondike]: could not find seed with exposed Ace and legal move in seeds 1..100\n");
         return 1;
     }
 
@@ -377,29 +396,71 @@
         return 1;
     }
 
-    /* Synthetic click on stock (slot 0) -> waste (slot 1) gains 1 card */
+    /* B2 (part 1): Synthetic click on stock (slot 0), then rapid clickCount=2 on stock.
+       Because top card of stock changed after click #1, clickCount=2 must NOT qualify as double-click
+       and must fall through to deal a second card cleanly! */
     const bs_layout_slot_t *kStock = bs_layout_find_slot_by_id(ctrl.boardView.currentLayout, 0);
     if (!kStock) return 1;
-    [self sendSyntheticClickAt:NSMakePoint(kStock->slot_rect.x + kStock->slot_rect.w * 0.5,
-                                           kStock->slot_rect.y + kStock->slot_rect.h * 0.5)
-                     boardView:ctrl.boardView
-                    clickCount:1];
-
+    NSPoint stockPt = NSMakePoint(kStock->slot_rect.x + kStock->slot_rect.w * 0.5,
+                                  kStock->slot_rect.y + kStock->slot_rect.h * 0.5);
     const bs_engine_t *kEng = [ctrl engineHandle];
-    size_t wasteBefore = bs_engine_get_slot(kEng, 1)->card_count;
-    if (wasteBefore != 1 || ![ctrl canPerformUndo] || ![ctrl validateMenuItem:self.undoMenuItem]) {
-        fprintf(stderr, "FAIL [klondike]: stock click delta failed (waste=%zu)\n", wasteBefore);
+    size_t stockStart = bs_engine_get_slot(kEng, 0)->card_count;
+    NSUInteger scBeforeRapid = ctrl.boardView.singleClickDispatchCount;
+    NSUInteger dcBeforeRapid = ctrl.boardView.doubleClickDispatchCount;
+
+    [self sendSyntheticClickAt:stockPt boardView:ctrl.boardView clickCount:1];
+    if (bs_engine_get_slot(kEng, 1)->card_count != 1 ||
+        bs_engine_get_slot(kEng, 0)->card_count != stockStart - 1u ||
+        ![ctrl canPerformUndo] || ![ctrl validateMenuItem:self.undoMenuItem]) {
+        fprintf(stderr, "FAIL [klondike]: stock click #1 delta failed\n");
         return 1;
     }
 
-    /* Double-click test: clickCount=2 on stock should not also fire a trailing click on mouseUp */
-    size_t stockBeforeDbl = bs_engine_get_slot(kEng, 0)->card_count;
-    [self sendSyntheticClickAt:NSMakePoint(kStock->slot_rect.x + kStock->slot_rect.w * 0.5,
-                                           kStock->slot_rect.y + kStock->slot_rect.h * 0.5)
-                     boardView:ctrl.boardView
-                    clickCount:2];
-    if (bs_engine_get_slot(kEng, 0)->card_count != stockBeforeDbl) {
-        fprintf(stderr, "FAIL [klondike]: double-click mouseUp leaked a single click!\n");
+    [self sendSyntheticClickAt:stockPt boardView:ctrl.boardView clickCount:2];
+    if (bs_engine_get_slot(kEng, 1)->card_count != 2 ||
+        bs_engine_get_slot(kEng, 0)->card_count != stockStart - 2u ||
+        ctrl.boardView.singleClickDispatchCount != scBeforeRapid + 2u ||
+        ctrl.boardView.doubleClickDispatchCount != dcBeforeRapid) {
+        fprintf(stderr, "FAIL [klondike]: rapid clickCount=2 on stock was dropped or misclassified (waste=%zu, stock=%zu)\n",
+                bs_engine_get_slot(kEng, 1)->card_count,
+                bs_engine_get_slot(kEng, 0)->card_count);
+        return 1;
+    }
+
+    /* B2 (part 2): Qualified double-click on exposed tableau Ace -> executes bs_engine_double_click
+       and consumes trailing mouseUp without firing a single click! */
+    const bs_layout_slot_t *aceSlotL = bs_layout_find_slot_by_id(ctrl.boardView.currentLayout, aceSlotID);
+    if (!aceSlotL || aceSlotL->visible_count == 0) {
+        fprintf(stderr, "FAIL [klondike]: Ace slot %d missing\n", aceSlotID);
+        return 1;
+    }
+    bs_rect_t aceR = aceSlotL->cards[aceSlotL->visible_count - 1u].rect;
+    NSPoint acePt = NSMakePoint(aceR.x + aceR.w * 0.5, aceR.y + aceR.h * 0.5);
+    size_t kFoundBefore = 0;
+    for (size_t i = 0; i < bs_engine_get_slot_count(kEng); ++i) {
+        const bs_slot_t *s = bs_engine_get_slot(kEng, i);
+        if (s->type == BS_SLOT_FOUNDATION) kFoundBefore += s->card_count;
+    }
+    size_t aceCountBefore = bs_engine_get_slot(kEng, aceSlotL->slot_index)->card_count;
+    NSUInteger scBeforeDbl = ctrl.boardView.singleClickDispatchCount;
+    NSUInteger dcBeforeDbl = ctrl.boardView.doubleClickDispatchCount;
+
+    [self sendSyntheticClickAt:acePt boardView:ctrl.boardView clickCount:1];
+    [self sendSyntheticClickAt:acePt boardView:ctrl.boardView clickCount:2];
+
+    size_t kFoundAfter = 0;
+    for (size_t i = 0; i < bs_engine_get_slot_count(kEng); ++i) {
+        const bs_slot_t *s = bs_engine_get_slot(kEng, i);
+        if (s->type == BS_SLOT_FOUNDATION) kFoundAfter += s->card_count;
+    }
+    if (kFoundAfter != kFoundBefore + 1u ||
+        bs_engine_get_slot(kEng, aceSlotL->slot_index)->card_count != aceCountBefore - 1u ||
+        ctrl.boardView.doubleClickDispatchCount != dcBeforeDbl + 1u ||
+        ctrl.boardView.singleClickDispatchCount != scBeforeDbl + 1u) {
+        fprintf(stderr, "FAIL [klondike]: qualified double-click on Ace failed (found %zu->%zu, sc=%lu->%lu, dc=%lu->%lu)\n",
+                kFoundBefore, kFoundAfter,
+                (unsigned long)scBeforeDbl, (unsigned long)ctrl.boardView.singleClickDispatchCount,
+                (unsigned long)dcBeforeDbl, (unsigned long)ctrl.boardView.doubleClickDispatchCount);
         return 1;
     }
 
@@ -417,19 +478,30 @@
         return 1;
     }
 
-    /* Explicit rejected move check */
-    bs_status_t rejSt = bs_engine_move_cards((bs_engine_t *)kEng, 0, 1, 1);
-    if (rejSt != BS_REJECTED) {
-        fprintf(stderr, "FAIL [klondike]: expected BS_REJECTED, got %d\n", (int)rejSt);
+    /* B3: Hint -> assert concrete non-empty Hint (NOT "No hint available") */
+    [ctrl hintAction:nil];
+    NSString *kHint = [ctrl currentStatusText];
+    if (![kHint hasPrefix:@"Hint: "] ||
+        kHint.length <= 6 ||
+        [kHint rangeOfString:@"No hint available" options:NSCaseInsensitiveSearch].location != NSNotFound) {
+        fprintf(stderr, "FAIL [klondike]: expected concrete hint, got '%s'\n", kHint.UTF8String);
         return 1;
     }
 
-    /* Hint -> Undo -> Redo */
-    [ctrl hintAction:nil];
-    if (![[ctrl currentStatusText] hasPrefix:@"Hint: "]) {
-        fprintf(stderr, "FAIL [klondike]: hint text missing (%s)\n", [ctrl currentStatusText].UTF8String);
+    /* B3: Rejected move routed through BSGameController -> returns BS_REJECTED, keeps board intact, refreshes HUD */
+    size_t stockBeforeRej = bs_engine_get_slot(kEng, 0)->card_count;
+    size_t wasteBeforeRej = bs_engine_get_slot(kEng, 1)->card_count;
+    bs_status_t rejSt = [ctrl boardViewDidMoveFromSlot:0 toSlot:1 cardCount:1];
+    if (rejSt != BS_REJECTED ||
+        bs_engine_get_slot(kEng, 0)->card_count != stockBeforeRej ||
+        bs_engine_get_slot(kEng, 1)->card_count != wasteBeforeRej ||
+        [[ctrl currentStatusText] hasPrefix:@"Hint: "]) {
+        fprintf(stderr, "FAIL [klondike]: controller rejected move check failed (st=%d, status='%s')\n",
+                (int)rejSt, [ctrl currentStatusText].UTF8String);
         return 1;
     }
+
+    /* Undo -> Redo */
     [ctrl undoAction:nil];
     if (bs_engine_get_slot(kEng, dstL->slot_index)->card_count != dstBefore ||
         ![ctrl canPerformRedo] || ![ctrl validateMenuItem:self.redoMenuItem]) {
@@ -465,7 +537,7 @@
     NSData *klondikePNG = [ctrl.boardView renderPNGSnapshotWithSize:NSMakeSize(1280, 800)];
     if (![self verifyPNGNonBlank:klondikePNG label:@"klondike"]) return 1;
     [klondikePNG writeToFile:[outDir stringByAppendingPathComponent:@"klondike.png"] atomically:YES];
-    printf("SMOKE OK: Klondike (stock click, double-click guard, drag-drop, rejection, hint, undo/redo, draw-3)\n");
+    printf("SMOKE OK: Klondike (stock click + rapid clickCount=2, qualified Ace dbl-click, drag-drop, hint, controller rejection, undo/redo, draw-3)\n");
 
     /* 2. FreeCell: legal move + real chained delayed-call timer */
     uint64_t fcSeed = 0;
@@ -541,20 +613,26 @@
     printf("SMOKE OK: FreeCell (legal move + real 60ms chained delayed-call NSTimer, foundations %zu -> %zu)\n",
            foundBefore, foundAfter);
 
-    /* 3. Spider: stock click independent of disabled Deal, statusbar update, suit option redeal */
+    /* 3. Spider: stock click + rapid clickCount=2, no-op already-selected radio option, controller rejected tableau->foundation drag, 2-suit option redeal */
     [ctrl loadGame:@"spider" seed:7ULL];
     const bs_engine_t *spEng = [ctrl engineHandle];
     if ([ctrl canPerformDeal] || [ctrl validateMenuItem:self.dealMenuItem]) {
         fprintf(stderr, "FAIL [spider]: Deal menu must be disabled for Spider\n");
         return 1;
     }
+    /* NB4: Clicking already-selected Four Suits radio option must NOT trigger redeal */
+    uint64_t spGenNoop = ctrl.dealGen;
+    if ([ctrl toggleOptionMatchingSubstring:@"Four"] || ctrl.dealGen != spGenNoop) {
+        fprintf(stderr, "FAIL [spider]: already-selected radio option triggered redundant redeal\n");
+        return 1;
+    }
+
     NSString *spStatusBefore = [ctrl currentStatusText];
     const bs_layout_slot_t *spStock = bs_layout_find_slot_by_id(ctrl.boardView.currentLayout, 0);
+    NSPoint spStockPt = NSMakePoint(spStock->slot_rect.x + spStock->slot_rect.w * 0.5,
+                                    spStock->slot_rect.y + spStock->slot_rect.h * 0.5);
     size_t spStockBefore = bs_engine_get_slot(spEng, spStock->slot_index)->card_count;
-    [self sendSyntheticClickAt:NSMakePoint(spStock->slot_rect.x + spStock->slot_rect.w * 0.5,
-                                           spStock->slot_rect.y + spStock->slot_rect.h * 0.5)
-                     boardView:ctrl.boardView
-                    clickCount:1];
+    [self sendSyntheticClickAt:spStockPt boardView:ctrl.boardView clickCount:1];
     if (bs_engine_get_slot(spEng, spStock->slot_index)->card_count != spStockBefore - 10u) {
         fprintf(stderr, "FAIL [spider]: stock click did not deal 10 cards\n");
         return 1;
@@ -565,23 +643,69 @@
                 spStatusBefore.UTF8String, spStatusAfter.UTF8String);
         return 1;
     }
-    /* Rejected move test on Spider */
-    bs_status_t spRej = bs_engine_move_cards((bs_engine_t *)spEng, 0, 1, 1);
-    if (spRej != BS_REJECTED) {
-        fprintf(stderr, "FAIL [spider]: expected BS_REJECTED on stock->tableau drag\n");
+    /* B2 on Spider stock: rapid clickCount=2 must fall through and deal another 10 cards */
+    [self sendSyntheticClickAt:spStockPt boardView:ctrl.boardView clickCount:2];
+    if (bs_engine_get_slot(spEng, spStock->slot_index)->card_count != spStockBefore - 20u) {
+        fprintf(stderr, "FAIL [spider]: rapid clickCount=2 on stock did not deal second 10 cards\n");
         return 1;
     }
-    [ctrl boardViewDidMoveFromSlot:1 toSlot:2 cardCount:1];
-    /* Two suits option redeal */
+    NSString *spStatusAfter2 = [ctrl currentStatusText];
+
+    /* B3: Spider rejected drag through BSGameController from occupied tableau slot -> foundation slot 1 */
+    int occTabSlotID = -1;
+    size_t occTabIdx = 0;
+    for (size_t i = 0; i < bs_engine_get_slot_count(spEng); ++i) {
+        const bs_slot_t *s = bs_engine_get_slot(spEng, i);
+        if (s && s->type == BS_SLOT_TABLEAU && s->card_count > 0) {
+            occTabSlotID = s->id;
+            occTabIdx = i;
+            break;
+        }
+    }
+    if (occTabSlotID < 0) {
+        fprintf(stderr, "FAIL [spider]: no occupied tableau slot found\n");
+        return 1;
+    }
+    /* Trigger hint first so we can verify controller refreshes statusbar back on rejected move */
+    [ctrl hintAction:nil];
+    size_t tabCountBeforeRej = bs_engine_get_slot(spEng, occTabIdx)->card_count;
+    const bs_layout_slot_t *spFound1 = bs_layout_find_slot_by_id(ctrl.boardView.currentLayout, 1);
+    size_t found1BeforeRej = bs_engine_get_slot(spEng, spFound1->slot_index)->card_count;
+    bs_status_t spRej = [ctrl boardViewDidMoveFromSlot:occTabSlotID toSlot:1 cardCount:1];
+    if (spRej != BS_REJECTED ||
+        bs_engine_get_slot(spEng, occTabIdx)->card_count != tabCountBeforeRej ||
+        bs_engine_get_slot(spEng, spFound1->slot_index)->card_count != found1BeforeRej ||
+        ![[ctrl currentStatusText] isEqualToString:spStatusAfter2]) {
+        fprintf(stderr, "FAIL [spider]: controller rejected tableau->foundation drag check failed (st=%d, status='%s' vs '%s')\n",
+                (int)spRej, [ctrl currentStatusText].UTF8String, spStatusAfter2.UTF8String);
+        return 1;
+    }
+
+    /* B3: Two suits option redeal + assert strictly 2 distinct suits across all dealt cards */
     uint64_t spGen = ctrl.dealGen;
     if (![ctrl toggleOptionMatchingSubstring:@"Two"] || ctrl.dealGen == spGen) {
         fprintf(stderr, "FAIL [spider]: suit option redeal failed\n");
         return 1;
     }
+    uint32_t suitMask = 0;
+    size_t totalSpiderCards = 0;
+    for (size_t i = 0; i < bs_engine_get_slot_count(spEng); ++i) {
+        const bs_slot_t *s = bs_engine_get_slot(spEng, i);
+        for (size_t k = 0; k < s->card_count; ++k) {
+            suitMask |= (1u << bs_card_suit(s->cards[k]));
+            totalSpiderCards++;
+        }
+    }
+    int distinctSuits = __builtin_popcount(suitMask);
+    if (totalSpiderCards != 104 || distinctSuits != 2) {
+        fprintf(stderr, "FAIL [spider]: 2-suit redeal expected 104 cards and 2 distinct suits, got cards=%zu suits=%d\n",
+                totalSpiderCards, distinctSuits);
+        return 1;
+    }
     NSData *spiderPNG = [ctrl.boardView renderPNGSnapshotWithSize:NSMakeSize(1280, 800)];
     if (![self verifyPNGNonBlank:spiderPNG label:@"spider"]) return 1;
     [spiderPNG writeToFile:[outDir stringByAppendingPathComponent:@"spider.png"] atomically:YES];
-    printf("SMOKE OK: Spider (stock click independent of disabled Deal, statusbar, suit option redeal)\n");
+    printf("SMOKE OK: Spider (stock click + rapid clickCount=2, radio no-op, controller rejection, strictly 2-suit redeal)\n");
 
     /* 4. Treize: same-pile drag-drop pairing */
     uint64_t trSeed = 0;

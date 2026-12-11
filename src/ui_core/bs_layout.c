@@ -52,6 +52,14 @@ static bool ensure_capacities(bs_board_layout_t *layout, size_t slot_count, size
     return true;
 }
 
+static bool is_slot_offboard(const bs_slot_t *slot, double board_w, double board_h) {
+    if (!slot || !isfinite(slot->x) || !isfinite(slot->y)) {
+        return true;
+    }
+    return slot->x >= board_w + 1.0 || slot->x < -1.0 ||
+           slot->y >= board_h + 1.0 || slot->y < -1.0;
+}
+
 static size_t compute_effective_cards(const bs_slot_t *slot, int hidden_slot_id, size_t hidden_suffix_count) {
     if (!slot) {
         return 0;
@@ -141,12 +149,13 @@ bool bs_layout_compute(bs_board_layout_t *layout,
     size_t total_visible = 0;
     for (size_t i = 0; i < slot_count; ++i) {
         const bs_slot_t *slot = bs_engine_get_slot(engine, i);
+        if (is_slot_offboard(slot, board_w, board_h)) {
+            continue;
+        }
         size_t eff = compute_effective_cards(slot, hidden_slot_id, hidden_suffix_count);
         size_t first_vis = 0;
         size_t vis = 0;
-        if (slot) {
-            compute_visible_range(slot->expansion_mode, slot->expansion_depth, eff, &first_vis, &vis);
-        }
+        compute_visible_range(slot->expansion_mode, slot->expansion_depth, eff, &first_vis, &vis);
         total_visible += vis;
     }
 
@@ -161,14 +170,14 @@ bool bs_layout_compute(bs_board_layout_t *layout,
     double usable_w = view_w - 2.0 * pad;
     double usable_h = view_h - 2.0 * pad;
 
-    /* Account for any slots whose coordinates extend past board_w - 1 or board_h - 1 or below 0. */
+    /* Size the board from logical board_w x board_h, ignoring off-board slots (e.g. fourteen x=3006). */
     double min_sx = 0.0;
     double min_sy = 0.0;
     double max_sx_end = board_w;
     double max_sy_end = board_h;
     for (size_t i = 0; i < slot_count; ++i) {
         const bs_slot_t *slot = bs_engine_get_slot(engine, i);
-        if (!slot || !isfinite(slot->x) || !isfinite(slot->y)) {
+        if (is_slot_offboard(slot, board_w, board_h)) {
             continue;
         }
         if (slot->x < min_sx) min_sx = slot->x;
@@ -232,6 +241,16 @@ bool bs_layout_compute(bs_board_layout_t *layout,
         if (!slot) {
             continue;
         }
+        if (is_slot_offboard(slot, board_w, board_h)) {
+            ls->slot_index = i;
+            ls->slot_id = slot->id;
+            ls->type = slot->type;
+            ls->expansion_mode = slot->expansion_mode;
+            ls->expansion_depth = slot->expansion_depth;
+            ls->visible = false;
+            ls->total_cards = slot->card_count;
+            continue;
+        }
 
         double raw_x = isfinite(slot->x) ? (slot->x - min_sx) : 0.0;
         double raw_y = isfinite(slot->y) ? (slot->y - min_sy) : 0.0;
@@ -292,6 +311,7 @@ bool bs_layout_compute(bs_board_layout_t *layout,
         ls->type = slot->type;
         ls->expansion_mode = slot->expansion_mode;
         ls->expansion_depth = slot->expansion_depth;
+        ls->visible = true;
         ls->slot_rect = (bs_rect_t){sx, sy, card_w, card_h};
         ls->total_cards = slot->card_count;
         ls->effective_cards = eff;
@@ -335,6 +355,9 @@ bs_hit_result_t bs_layout_hit_test(const bs_board_layout_t *layout, double px, d
     /* 1. Cards take priority over empty slot placeholders (reverse draw order). */
     for (size_t i = layout->slot_count; i > 0; --i) {
         const bs_layout_slot_t *ls = &layout->slots[i - 1u];
+        if (!ls->visible) {
+            continue;
+        }
         for (size_t k = ls->visible_count; k > 0; --k) {
             const bs_layout_card_t *lc = &ls->cards[k - 1u];
             if (rect_contains(lc->rect, px, py)) {
@@ -350,6 +373,9 @@ bs_hit_result_t bs_layout_hit_test(const bs_board_layout_t *layout, double px, d
     /* 2. Empty slot placeholders (or slots whose cards were hidden). */
     for (size_t i = layout->slot_count; i > 0; --i) {
         const bs_layout_slot_t *ls = &layout->slots[i - 1u];
+        if (!ls->visible) {
+            continue;
+        }
         if (rect_contains(ls->slot_rect, px, py)) {
             res.hit = true;
             res.slot_index = ls->slot_index;
@@ -376,6 +402,9 @@ size_t bs_layout_find_drop_candidates(const bs_board_layout_t *layout,
     size_t count = 0;
     for (size_t i = 0; i < layout->slot_count; ++i) {
         const bs_layout_slot_t *ls = &layout->slots[i];
+        if (!ls->visible) {
+            continue;
+        }
         double area = rect_intersection_area(lead_rect, ls->bounds_rect);
         if (area <= 0.0) {
             continue;

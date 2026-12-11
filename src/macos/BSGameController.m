@@ -60,16 +60,23 @@ static NSString *const kPrefGameStats = @"BSGameStats";
 @implementation BSGameController
 
 - (instancetype)initWithGamesDirectory:(NSString *)gamesDir {
+    return [self initWithGamesDirectory:gamesDir headlessTestMode:NO];
+}
+
+- (instancetype)initWithGamesDirectory:(NSString *)gamesDir headlessTestMode:(BOOL)headlessTestMode {
     self = [super init];
     if (self) {
         _gamesDirectory = [gamesDir copy];
         _currentGameID = @"klondike";
         _dealGen = 1;
+        _headlessTestMode = headlessTestMode;
 
         [self loadPreferences];
 
         _deckCache = [[BSDeckCache alloc] init];
-        NSString *savedDeck = [[NSUserDefaults standardUserDefaults] stringForKey:kPrefActiveDeck];
+        NSString *savedDeck = _headlessTestMode
+            ? @"anglo_poker"
+            : [[NSUserDefaults standardUserDefaults] stringForKey:kPrefActiveDeck];
         if (!savedDeck || ![[BSDeckCache availableDeckNames] containsObject:savedDeck]) {
             savedDeck = @"anglo_poker";
         }
@@ -85,9 +92,11 @@ static NSString *const kPrefGameStats = @"BSGameStats";
         }
 
         [self buildWindowAndHUD];
-        NSInteger savedTheme = [[NSUserDefaults standardUserDefaults] integerForKey:kPrefFeltTheme];
-        if (savedTheme >= BSFeltThemeEmerald && savedTheme <= BSFeltThemeWarmSlate) {
-            _boardView.feltTheme = (BSFeltTheme)savedTheme;
+        if (!_headlessTestMode) {
+            NSInteger savedTheme = [[NSUserDefaults standardUserDefaults] integerForKey:kPrefFeltTheme];
+            if (savedTheme >= BSFeltThemeEmerald && savedTheme <= BSFeltThemeWarmSlate) {
+                _boardView.feltTheme = (BSFeltTheme)savedTheme;
+            }
         }
     }
     return self;
@@ -108,6 +117,11 @@ static NSString *const kPrefGameStats = @"BSGameStats";
 }
 
 - (void)loadPreferences {
+    if (self.headlessTestMode) {
+        self.recentGames = [NSMutableArray array];
+        self.statsMap = [NSMutableDictionary dictionary];
+        return;
+    }
     NSUserDefaults *ud = [NSUserDefaults standardUserDefaults];
     NSArray *recents = [ud arrayForKey:kPrefRecentGames];
     self.recentGames = recents ? [recents mutableCopy] : [NSMutableArray array];
@@ -125,6 +139,9 @@ static NSString *const kPrefGameStats = @"BSGameStats";
 }
 
 - (void)savePreferences {
+    if (self.headlessTestMode) {
+        return;
+    }
     NSUserDefaults *ud = [NSUserDefaults standardUserDefaults];
     [ud setObject:self.currentGameID forKey:kPrefLastGame];
     [ud setObject:self.deckCache.activeDeckName forKey:kPrefActiveDeck];
@@ -143,6 +160,7 @@ static NSString *const kPrefGameStats = @"BSGameStats";
                                                 backing:NSBackingStoreBuffered
                                                   defer:NO];
     self.window.title = @"BetterSolitaire";
+    self.window.releasedWhenClosed = NO;
     self.window.minSize = NSMakeSize(800, 560);
     [self.window center];
 
@@ -436,6 +454,7 @@ static NSString *const kPrefGameStats = @"BSGameStats";
 
 - (void)promptSeededDeal:(nullable id)sender {
     (void)sender;
+    [self.boardView cancelActiveGesture];
     NSAlert *alert = [[NSAlert alloc] init];
     alert.messageText = @"New Seeded Deal";
     alert.informativeText = @"Enter a positive integer seed for a reproducible deal:";
@@ -473,6 +492,7 @@ static NSString *const kPrefGameStats = @"BSGameStats";
 - (void)dealAction:(nullable id)sender {
     (void)sender;
     if (!_engine || [self isBoardInteractionBlocked]) return;
+    [self.boardView cancelActiveGesture];
     self.transientHintText = nil;
     (void)bs_engine_deal(_engine);
     [self refreshAfterEngineAction:NO];
@@ -483,12 +503,10 @@ static NSString *const kPrefGameStats = @"BSGameStats";
     if (!_engine) return;
     [self.boardView cancelActiveGesture];
     [self invalidateDelayedTimer];
+    self.dealGen += 1;
     self.transientHintText = nil;
-    if (bs_engine_undo(_engine) == BS_OK) {
-        [self refreshAfterEngineAction:NO];
-    } else {
-        [self refreshAfterEngineAction:NO];
-    }
+    (void)bs_engine_undo(_engine);
+    [self refreshAfterEngineAction:NO];
 }
 
 - (void)redoAction:(nullable id)sender {
@@ -547,17 +565,6 @@ static NSString *const kPrefGameStats = @"BSGameStats";
 - (BOOL)toggleOptionBit:(uint32_t)bit {
     if (!_engine || bit == 0) return NO;
 
-    if (!self.headlessTestMode && bs_engine_get_state(_engine) == BS_STATE_RUNNING) {
-        NSAlert *alert = [[NSAlert alloc] init];
-        alert.messageText = @"Change Game Option?";
-        alert.informativeText = @"Changing game options starts a new deal.";
-        [alert addButtonWithTitle:@"Start New Deal"];
-        [alert addButtonWithTitle:@"Cancel"];
-        if ([alert runModal] != NSAlertFirstButtonReturn) {
-            return NO;
-        }
-    }
-
     bs_option_t *opts = NULL;
     size_t count = 0;
     if (bs_engine_get_options(_engine, &opts, &count) != BS_OK) {
@@ -567,9 +574,14 @@ static NSString *const kPrefGameStats = @"BSGameStats";
     uint32_t mask = 0;
     uint32_t value = 0;
     BOOL found = NO;
+    BOOL alreadySetRadio = NO;
     for (size_t i = 0; i < count; ++i) {
         if (opts[i].bit == bit) {
             found = YES;
+            if (opts[i].type == BS_OPTION_RADIO && opts[i].set) {
+                alreadySetRadio = YES;
+                break;
+            }
             mask = bit;
             if (opts[i].type == BS_OPTION_RADIO) {
                 value = bit;
@@ -580,7 +592,19 @@ static NSString *const kPrefGameStats = @"BSGameStats";
         }
     }
     bs_options_free(opts, count);
-    if (!found) return NO;
+    if (!found || alreadySetRadio) return NO;
+
+    if (!self.headlessTestMode && bs_engine_get_state(_engine) == BS_STATE_RUNNING) {
+        [self.boardView cancelActiveGesture];
+        NSAlert *alert = [[NSAlert alloc] init];
+        alert.messageText = @"Change Game Option?";
+        alert.informativeText = @"Changing game options starts a new deal.";
+        [alert addButtonWithTitle:@"Start New Deal"];
+        [alert addButtonWithTitle:@"Cancel"];
+        if ([alert runModal] != NSAlertFirstButtonReturn) {
+            return NO;
+        }
+    }
 
     uint32_t newVal = 0;
     if (bs_engine_change_options(_engine, mask, value, &newVal) != BS_OK) {
@@ -617,7 +641,7 @@ static NSString *const kPrefGameStats = @"BSGameStats";
     NSString *deckName = sender.representedObject;
     if (![deckName isKindOfClass:[NSString class]]) return;
     if ([self.deckCache loadDeck:deckName error:nil]) {
-        [self.boardView reloadLayoutAndDisplay];
+        [self.boardView cancelActiveGesture];
         [self rebuildDynamicMenus];
         [self savePreferences];
     }
@@ -838,11 +862,12 @@ static NSString *const kPrefGameStats = @"BSGameStats";
     return valid ? YES : NO;
 }
 
-- (void)boardViewDidMoveFromSlot:(int)srcSlotID toSlot:(int)dstSlotID cardCount:(size_t)cardCount {
-    if (!_engine) return;
+- (bs_status_t)boardViewDidMoveFromSlot:(int)srcSlotID toSlot:(int)dstSlotID cardCount:(size_t)cardCount {
+    if (!_engine) return BS_ERR_INVALID_ARG;
     self.transientHintText = nil;
-    (void)bs_engine_move_cards(_engine, srcSlotID, dstSlotID, cardCount);
+    bs_status_t st = bs_engine_move_cards(_engine, srcSlotID, dstSlotID, cardCount);
     [self refreshAfterEngineAction:NO];
+    return st;
 }
 
 - (void)boardViewDidClickSlot:(int)slotID {

@@ -10,7 +10,7 @@ NS_ASSUME_NONNULL_BEGIN
 - (BOOL)isBoardInteractionBlocked;
 - (BOOL)boardViewQueryDragValidForSlot:(int)slotID cardCount:(size_t)cardCount;
 - (BOOL)boardViewQueryDropValidFromSlot:(int)srcSlotID toSlot:(int)dstSlotID cardCount:(size_t)cardCount;
-- (void)boardViewDidMoveFromSlot:(int)srcSlotID toSlot:(int)dstSlotID cardCount:(size_t)cardCount;
+- (bs_status_t)boardViewDidMoveFromSlot:(int)srcSlotID toSlot:(int)dstSlotID cardCount:(size_t)cardCount;
 - (void)boardViewDidClickSlot:(int)slotID;
 - (void)boardViewDidDoubleClickSlot:(int)slotID;
 @end
@@ -21,6 +21,8 @@ NS_ASSUME_NONNULL_BEGIN
 @property (nonatomic, strong) BSDeckCache *deckCache;
 @property (nonatomic, assign) BSFeltTheme feltTheme;
 @property (nonatomic, assign, readonly) const bs_board_layout_t *currentLayout;
+@property (nonatomic, assign, readonly) NSUInteger singleClickDispatchCount;
+@property (nonatomic, assign, readonly) NSUInteger doubleClickDispatchCount;
 
 - (instancetype)initWithFrame:(NSRect)frameRect deckCache:(BSDeckCache *)deckCache;
 - (void)reloadLayoutAndDisplay;

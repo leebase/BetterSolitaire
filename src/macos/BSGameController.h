@@ -21,6 +21,7 @@ NS_ASSUME_NONNULL_BEGIN
 @property (nonatomic, weak, nullable) NSMenu *themesMenu;
 
 - (instancetype)initWithGamesDirectory:(NSString *)gamesDir;
+- (instancetype)initWithGamesDirectory:(NSString *)gamesDir headlessTestMode:(BOOL)headlessTestMode;
 - (void)shutdownEngine;
 
 - (BOOL)loadGame:(NSString *)gameID seed:(uint64_t)seed;

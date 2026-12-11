@@ -30,6 +30,8 @@ typedef NS_ENUM(NSInteger, BSGestureState) {
 @property (nonatomic, assign) int lastClickSlotID;
 @property (nonatomic, assign) int lastClickCardIndex;
 @property (nonatomic, assign) bs_card_t lastClickCardValue;
+@property (nonatomic, assign, readwrite) NSUInteger singleClickDispatchCount;
+@property (nonatomic, assign, readwrite) NSUInteger doubleClickDispatchCount;
 
 @end
 
@@ -252,11 +254,13 @@ typedef NS_ENUM(NSInteger, BSGestureState) {
 
     for (size_t i = 0; i < _layout.slot_count; ++i) {
         const bs_layout_slot_t *ls = &_layout.slots[i];
+        if (!ls->visible) continue;
         [self drawEmptySlot:ls inContext:ctx];
     }
 
     for (size_t i = 0; i < _layout.slot_count; ++i) {
         const bs_layout_slot_t *ls = &_layout.slots[i];
+        if (!ls->visible) continue;
         for (size_t k = 0; k < ls->visible_count; ++k) {
             const bs_layout_card_t *lc = &ls->cards[k];
             CGRect r = CGRectMake(lc->rect.x, lc->rect.y, lc->rect.w, lc->rect.h);
@@ -348,7 +352,7 @@ typedef NS_ENUM(NSInteger, BSGestureState) {
                         }
                     }
                 }
-                if (hit.card_index == self.lastClickCardIndex || hitVal == self.lastClickCardValue) {
+                if (hit.card_index == self.lastClickCardIndex && hitVal == self.lastClickCardValue) {
                     qualified = YES;
                 }
             } else if (self.lastClickCardIndex == -1) {
@@ -356,14 +360,16 @@ typedef NS_ENUM(NSInteger, BSGestureState) {
             }
         }
 
-        self.consumeNextMouseUp = YES;
-        self.gestureState = BSGestureIdle;
-        [self.draggedCardsData setLength:0];
-        self.highlightedDropSlotID = -1;
         if (qualified) {
+            self.consumeNextMouseUp = YES;
+            self.gestureState = BSGestureIdle;
+            [self.draggedCardsData setLength:0];
+            self.highlightedDropSlotID = -1;
+            self.hasLastClickIdentity = NO;
+            self.doubleClickDispatchCount += 1;
             [self.delegate boardViewDidDoubleClickSlot:hit.slot_id];
+            return;
         }
-        return;
     }
 
     self.consumeNextMouseUp = NO;
@@ -486,7 +492,7 @@ typedef NS_ENUM(NSInteger, BSGestureState) {
         self.highlightedDropSlotID = -1;
 
         if (dstSlotID >= 0) {
-            [self.delegate boardViewDidMoveFromSlot:srcSlotID toSlot:dstSlotID cardCount:dragCount];
+            (void)[self.delegate boardViewDidMoveFromSlot:srcSlotID toSlot:dstSlotID cardCount:dragCount];
         } else {
             [self reloadLayoutAndDisplay];
         }
@@ -504,6 +510,7 @@ typedef NS_ENUM(NSInteger, BSGestureState) {
     [self recomputeLayout];
     bs_hit_result_t upHit = bs_layout_hit_test(&_layout, (double)loc.x, (double)loc.y);
     if (upHit.hit && upHit.slot_id == pressedSlot) {
+        self.singleClickDispatchCount += 1;
         [self.delegate boardViewDidClickSlot:pressedSlot];
     } else {
         [self setNeedsDisplay:YES];

@@ -33,6 +33,7 @@
                                                   backing:NSBackingStoreBuffered
                                                     defer:NO];
     panel.title = @"Select Solitaire Game";
+    panel.releasedWhenClosed = NO;
     panel.minSize = NSMakeSize(460, 380);
     self = [super initWithWindow:panel];
     if (self) {

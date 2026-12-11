@@ -32,10 +32,10 @@ All 31 imported SVG files were audited against their accompanying `cards/README.
 | `atlasnye_skat.svg` | 385 KB | LGPL-3.0-or-later | CC0 1.0 base |
 | `Атласные.svg` | 385 KB | LGPL-3.0-or-later | CC0 1.0 base (Russian index variant) |
 | `guyenne-classic.svg` | 492 KB | GPL-3.0-or-later | CC0 base |
-| `minimum.svg` | 21 KB | LGPL-3.0-or-later | OFL 1.1 font paths |
-| `minimum_dark.svg` | 21 KB | *(variant of `minimum.svg`, no separate README)* | Verify deck attribution in `README.minimum` before shipping |
-| `neoclassical.svg` | 190 KB | LGPL-3.0-or-later | OFL 1.1, CC-BY 3.0 / 4.0 attributions in `README.neoclassical` |
-| `neoclassical_4_color.svg` | 190 KB | *(variant of `neoclassical.svg`, no separate README)* | Verify deck attribution in `README.neoclassical` before shipping |
+| `minimum.svg` | 21 KB | LGPL-3.0-or-later | Barlow font paths (SIL OFL 1.1) per `README.minimum` |
+| `minimum_dark.svg` | 21 KB | LGPL-3.0-or-later | Dark variant of `minimum.svg`; covered by `README.minimum` (Vincent Bermel 2024, LGPL-3.0-or-later, Barlow under OFL) |
+| `neoclassical.svg` | 190 KB | LGPL-3.0-or-later | Girassol font paths (SIL OFL 1.1), court/joker artwork (Charles Esquiaqui, CC-BY-3.0 / CC-BY-4.0) per `README.neoclassical` |
+| `neoclassical_4_color.svg` | 190 KB | LGPL-3.0-or-later | 4-color variant of `neoclassical.svg`; covered by `README.neoclassical` (LGPL-3.0-or-later, Girassol OFL-1.1, court/joker CC-BY-3.0 / CC-BY-4.0) |
 | `ornamental.svg` | 93 KB | GPL-3.0-or-later | OFL + public domain base |
 | `paris.svg` | 433 KB | LGPL-2.1-or-later | GPL-2.0+FE font paths |
 | `pixelangelo.svg` | 77 KB | GPL-3.0-or-later | CC0 1.0 base |
@@ -56,6 +56,9 @@ All 31 imported SVG files were audited against their accompanying `cards/README.
 ### Authoring Templates (5 SVGs — Not Shipped in App Bundle)
 `template-double.svg`, `template-paris.svg`, `template-paris-text.svg`, `template-single.svg`, `template-single-text.svg` have no individual READMEs and are deck-authoring templates rather than player card decks.
 
-### Phase 1 Bundling Policy
-- For Phase 1 macOS app packaging, bundle a curated, clean set of lightweight vector decks with clear GPL/LGPL/CC0 provenance (e.g., `anglo_poker.svg`, `anglo.svg`, `tango_nuevo.svg`, `simplistic.svg`, `minimum.svg`, `paris.svg`) and preserve their `README.*` and `COPYING*` files in the bundle's Licenses directory.
-- Keep heavy bitmap-embedded or CC-BY-SA decks (`adler`, `clubkarte`, `l-&-h`, `mittelalter`, `tragy`) out of the default Phase 1 bundle unless explicitly opted in.
+### Phase 1 & Phase 2 Bundling Policy
+- **Phase 1 curated decks (4):** `anglo_poker.svg`, `simplistic.svg`, `tango_nuevo.svg`, `minimum.svg` (with `README.*` and `COPYING*` in `Resources/Licenses/`).
+- **Phase 2 expanded curated decks (+3 = 7 total):**
+  - `neoclassical.svg` & `neoclassical_4_color.svg` — both covered by bundled `README.neoclassical` (LGPL-3.0-or-later, Girassol font under SIL OFL-1.1, court/joker artwork under CC-BY-3.0 / CC-BY-4.0) and bundled `COPYING.CC-BY-4.0` + `COPYING.OFL1.1` + `COPYING.LGPL3`.
+  - `minimum_dark.svg` — dark variant covered by bundled `README.minimum` (LGPL-3.0-or-later, Barlow font under SIL OFL-1.1) and bundled `COPYING.OFL1.1` + `COPYING.LGPL3`.
+- Keep heavy bitmap-embedded or CC-BY-SA decks (`adler`, `clubkarte`, `l-&-h`, `mittelalter`, `tragy`) out of the default app bundle unless explicitly opted in.

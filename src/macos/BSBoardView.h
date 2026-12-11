@@ -24,9 +24,20 @@ NS_ASSUME_NONNULL_BEGIN
 @property (nonatomic, assign, readonly) NSUInteger singleClickDispatchCount;
 @property (nonatomic, assign, readonly) NSUInteger doubleClickDispatchCount;
 
+/* Keyboard navigation & pickup observable state */
+@property (nonatomic, assign, readonly) BOOL focusVisible;
+@property (nonatomic, assign, readonly) int focusedSlotID;
+@property (nonatomic, assign, readonly) int focusedCardIndex;
+@property (nonatomic, assign, readonly) BOOL hasKeyboardPickup;
+@property (nonatomic, assign, readonly) int pickupSlotID;
+@property (nonatomic, assign, readonly) int pickupCardIndex;
+@property (nonatomic, assign, readonly) size_t pickupDragCount;
+
 - (instancetype)initWithFrame:(NSRect)frameRect deckCache:(BSDeckCache *)deckCache;
 - (void)reloadLayoutAndDisplay;
 - (void)cancelActiveGesture;
+- (void)clearKeyboardPickup;
+- (void)clearKeyboardFocus;
 - (nullable NSData *)renderPNGSnapshotWithSize:(NSSize)size;
 + (nullable NSData *)renderCardSpecialsStripPNGWithDeckCache:(BSDeckCache *)deckCache
                                                    feltTheme:(BSFeltTheme)theme

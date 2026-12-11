@@ -1,14 +1,7 @@
 #import "BSGameController.h"
-#import "BSGamePickerController.h"
 #include "bs_catalog.h"
 
 #include <stdlib.h>
-
-static NSString *const kPrefLastGame = @"BSLastGameID";
-static NSString *const kPrefActiveDeck = @"BSActiveDeck";
-static NSString *const kPrefFeltTheme = @"BSFeltTheme";
-static NSString *const kPrefRecentGames = @"BSRecentGames";
-static NSString *const kPrefGameStats = @"BSGameStats";
 
 @interface BSGameController () {
     bs_engine_t *_engine;
@@ -18,15 +11,14 @@ static NSString *const kPrefGameStats = @"BSGameStats";
 @property (nonatomic, strong, readwrite) NSWindow *window;
 @property (nonatomic, strong, readwrite) BSBoardView *boardView;
 @property (nonatomic, strong, readwrite) BSDeckCache *deckCache;
+@property (nonatomic, strong, readwrite) BSStatsStore *statsStore;
+@property (nonatomic, strong, readwrite) BSSoundEngine *soundEngine;
 @property (nonatomic, copy, readwrite) NSString *currentGameID;
 @property (nonatomic, assign, readwrite) uint64_t currentSeed;
 @property (nonatomic, assign, readwrite) uint64_t dealGen;
-@property (nonatomic, assign) BOOL winRecordedForDeal;
-@property (nonatomic, assign) BOOL playedRecordedForDeal;
 
 @property (nonatomic, strong, nullable) NSTimer *delayedCallTimer;
 @property (nonatomic, strong, nullable) NSTimer *clockTimer;
-@property (nonatomic, assign) NSUInteger elapsedSeconds;
 
 @property (nonatomic, copy, nullable) NSString *transientHintText;
 
@@ -52,8 +44,7 @@ static NSString *const kPrefGameStats = @"BSGameStats";
 @property (nonatomic, strong) NSButton *bannerUndoButton;
 
 @property (nonatomic, strong, nullable) BSGamePickerController *pickerController;
-@property (nonatomic, strong) NSMutableArray<NSString *> *recentGames;
-@property (nonatomic, strong) NSMutableDictionary<NSString *, NSMutableDictionary *> *statsMap;
+@property (nonatomic, strong, nullable) BSStatsWindowController *statsWindowController;
 
 @end
 
@@ -71,12 +62,12 @@ static NSString *const kPrefGameStats = @"BSGameStats";
         _dealGen = 1;
         _headlessTestMode = headlessTestMode;
 
-        [self loadPreferences];
+        _statsStore = [[BSStatsStore alloc] initWithHeadlessMode:headlessTestMode];
+        _soundEngine = [[BSSoundEngine alloc] initWithHeadlessMode:headlessTestMode];
+        _soundEngine.enabled = _statsStore.soundEffectsEnabled;
 
         _deckCache = [[BSDeckCache alloc] init];
-        NSString *savedDeck = _headlessTestMode
-            ? @"anglo_poker"
-            : [[NSUserDefaults standardUserDefaults] stringForKey:kPrefActiveDeck];
+        NSString *savedDeck = _headlessTestMode ? @"anglo_poker" : [_statsStore savedActiveDeckName];
         if (!savedDeck || ![[BSDeckCache availableDeckNames] containsObject:savedDeck]) {
             savedDeck = @"anglo_poker";
         }
@@ -93,7 +84,7 @@ static NSString *const kPrefGameStats = @"BSGameStats";
 
         [self buildWindowAndHUD];
         if (!_headlessTestMode) {
-            NSInteger savedTheme = [[NSUserDefaults standardUserDefaults] integerForKey:kPrefFeltTheme];
+            NSInteger savedTheme = [_statsStore savedFeltTheme];
             if (savedTheme >= BSFeltThemeEmerald && savedTheme <= BSFeltThemeWarmSlate) {
                 _boardView.feltTheme = (BSFeltTheme)savedTheme;
             }
@@ -107,6 +98,8 @@ static NSString *const kPrefGameStats = @"BSGameStats";
 }
 
 - (void)shutdownEngine {
+    [self.statsStore abandonActiveDealIfNeeded];
+    [self.soundEngine stopActiveSound];
     [self invalidateDelayedTimer];
     [self.clockTimer invalidate];
     self.clockTimer = nil;
@@ -114,40 +107,6 @@ static NSString *const kPrefGameStats = @"BSGameStats";
         bs_engine_destroy(_engine);
         _engine = NULL;
     }
-}
-
-- (void)loadPreferences {
-    if (self.headlessTestMode) {
-        self.recentGames = [NSMutableArray array];
-        self.statsMap = [NSMutableDictionary dictionary];
-        return;
-    }
-    NSUserDefaults *ud = [NSUserDefaults standardUserDefaults];
-    NSArray *recents = [ud arrayForKey:kPrefRecentGames];
-    self.recentGames = recents ? [recents mutableCopy] : [NSMutableArray array];
-
-    NSDictionary *rawStats = [ud dictionaryForKey:kPrefGameStats];
-    self.statsMap = [NSMutableDictionary dictionary];
-    if ([rawStats isKindOfClass:[NSDictionary class]]) {
-        for (NSString *k in rawStats) {
-            NSDictionary *v = rawStats[k];
-            if ([v isKindOfClass:[NSDictionary class]]) {
-                self.statsMap[k] = [v mutableCopy];
-            }
-        }
-    }
-}
-
-- (void)savePreferences {
-    if (self.headlessTestMode) {
-        return;
-    }
-    NSUserDefaults *ud = [NSUserDefaults standardUserDefaults];
-    [ud setObject:self.currentGameID forKey:kPrefLastGame];
-    [ud setObject:self.deckCache.activeDeckName forKey:kPrefActiveDeck];
-    [ud setInteger:(NSInteger)self.boardView.feltTheme forKey:kPrefFeltTheme];
-    [ud setObject:self.recentGames forKey:kPrefRecentGames];
-    [ud setObject:self.statsMap forKey:kPrefGameStats];
 }
 
 - (void)buildWindowAndHUD {
@@ -162,6 +121,7 @@ static NSString *const kPrefGameStats = @"BSGameStats";
     self.window.title = @"BetterSolitaire";
     self.window.releasedWhenClosed = NO;
     self.window.minSize = NSMakeSize(800, 560);
+    self.window.autorecalculatesKeyViewLoop = YES;
     [self.window center];
 
     NSView *root = self.window.contentView;
@@ -178,13 +138,17 @@ static NSString *const kPrefGameStats = @"BSGameStats";
     self.timerLabel = [self makeHUDLabel:@"00:00" size:13.0 weight:NSFontWeightMedium];
     self.timerLabel.font = [NSFont monospacedDigitSystemFontOfSize:13.0 weight:NSFontWeightMedium];
 
-    self.btnGames = [self makeHUDButton:@"Games" action:@selector(showGamePicker:)];
-    self.btnNew = [self makeHUDButton:@"New" action:@selector(newDeal:)];
-    self.btnRestart = [self makeHUDButton:@"Restart" action:@selector(restartDeal:)];
-    self.btnDeal = [self makeHUDButton:@"Deal" action:@selector(dealAction:)];
-    self.btnUndo = [self makeHUDButton:@"Undo" action:@selector(undoAction:)];
-    self.btnRedo = [self makeHUDButton:@"Redo" action:@selector(redoAction:)];
-    self.btnHint = [self makeHUDButton:@"Hint" action:@selector(hintAction:)];
+    [self.titleLabel setAccessibilityLabel:@"Current game title"];
+    [self.scoreLabel setAccessibilityLabel:@"Current game score"];
+    [self.timerLabel setAccessibilityLabel:@"Elapsed deal time"];
+
+    self.btnGames = [self makeHUDButton:@"Games" action:@selector(showGamePicker:) a11y:@"Select solitaire game"];
+    self.btnNew = [self makeHUDButton:@"New" action:@selector(newDeal:) a11y:@"Start new deal"];
+    self.btnRestart = [self makeHUDButton:@"Restart" action:@selector(restartDeal:) a11y:@"Restart current deal"];
+    self.btnDeal = [self makeHUDButton:@"Deal" action:@selector(dealAction:) a11y:@"Deal cards"];
+    self.btnUndo = [self makeHUDButton:@"Undo" action:@selector(undoAction:) a11y:@"Undo last move"];
+    self.btnRedo = [self makeHUDButton:@"Redo" action:@selector(redoAction:) a11y:@"Redo move"];
+    self.btnHint = [self makeHUDButton:@"Hint" action:@selector(hintAction:) a11y:@"Show move hint"];
 
     for (NSView *v in @[self.titleLabel, self.btnGames, self.btnNew, self.btnRestart,
                         self.btnDeal, self.btnUndo, self.btnRedo, self.btnHint,
@@ -198,6 +162,7 @@ static NSString *const kPrefGameStats = @"BSGameStats";
     self.boardView.translatesAutoresizingMaskIntoConstraints = NO;
     self.boardView.delegate = self;
     [root addSubview:self.boardView];
+    self.window.initialFirstResponder = self.boardView;
 
     /* Bottom Statusbar */
     NSView *bottomBar = [[NSView alloc] initWithFrame:NSZeroRect];
@@ -208,9 +173,11 @@ static NSString *const kPrefGameStats = @"BSGameStats";
 
     self.statusLabel = [self makeHUDLabel:@"" size:12.0 weight:NSFontWeightRegular];
     self.statusLabel.textColor = [NSColor colorWithWhite:0.92 alpha:0.90];
+    [self.statusLabel setAccessibilityLabel:@"Game status message"];
     self.seedLabel = [self makeHUDLabel:@"Seed #1" size:12.0 weight:NSFontWeightRegular];
     self.seedLabel.textColor = [NSColor colorWithWhite:0.85 alpha:0.78];
     self.seedLabel.alignment = NSTextAlignmentRight;
+    [self.seedLabel setAccessibilityLabel:@"Current deal seed"];
     self.statusLabel.translatesAutoresizingMaskIntoConstraints = NO;
     self.seedLabel.translatesAutoresizingMaskIntoConstraints = NO;
     [bottomBar addSubview:self.statusLabel];
@@ -220,22 +187,27 @@ static NSString *const kPrefGameStats = @"BSGameStats";
     self.bannerView = [[NSView alloc] initWithFrame:NSZeroRect];
     self.bannerView.translatesAutoresizingMaskIntoConstraints = NO;
     self.bannerView.wantsLayer = YES;
-    self.bannerView.layer.backgroundColor = [NSColor colorWithSRGBRed:0.06 green:0.14 blue:0.10 alpha:0.93].CGColor;
+    self.bannerView.layer.backgroundColor = [NSColor colorWithSRGBRed:0.06 green:0.14 blue:0.10 alpha:0.94].CGColor;
     self.bannerView.layer.cornerRadius = 14.0;
     self.bannerView.layer.borderWidth = 1.5;
     self.bannerView.layer.borderColor = [NSColor colorWithSRGBRed:0.85 green:0.74 blue:0.42 alpha:0.70].CGColor;
     self.bannerView.hidden = YES;
+    [self.bannerView setAccessibilityElement:YES];
+    [self.bannerView setAccessibilityRole:NSAccessibilityGroupRole];
+    [self.bannerView setAccessibilityLabel:@"Game outcome banner"];
     [root addSubview:self.bannerView];
 
     self.bannerTitleLabel = [self makeHUDLabel:@"You Won!" size:24.0 weight:NSFontWeightBold];
     self.bannerTitleLabel.alignment = NSTextAlignmentCenter;
     self.bannerSubtitleLabel = [self makeHUDLabel:@"Congratulations!" size:13.0 weight:NSFontWeightRegular];
     self.bannerSubtitleLabel.alignment = NSTextAlignmentCenter;
-    self.bannerSubtitleLabel.textColor = [NSColor colorWithWhite:0.90 alpha:0.88];
+    self.bannerSubtitleLabel.textColor = [NSColor colorWithWhite:0.92 alpha:0.92];
+    self.bannerSubtitleLabel.maximumNumberOfLines = 2;
+    self.bannerSubtitleLabel.lineBreakMode = NSLineBreakByWordWrapping;
 
-    NSButton *bannerNew = [self makeHUDButton:@"New Deal" action:@selector(newDeal:)];
-    NSButton *bannerRestart = [self makeHUDButton:@"Restart" action:@selector(restartDeal:)];
-    self.bannerUndoButton = [self makeHUDButton:@"Undo" action:@selector(undoAction:)];
+    NSButton *bannerNew = [self makeHUDButton:@"New Deal" action:@selector(newDeal:) a11y:@"Start a new deal"];
+    NSButton *bannerRestart = [self makeHUDButton:@"Restart" action:@selector(restartDeal:) a11y:@"Restart current deal"];
+    self.bannerUndoButton = [self makeHUDButton:@"Undo" action:@selector(undoAction:) a11y:@"Undo final move"];
 
     for (NSView *v in @[self.bannerTitleLabel, self.bannerSubtitleLabel,
                         bannerNew, bannerRestart, self.bannerUndoButton]) {
@@ -290,13 +262,14 @@ static NSString *const kPrefGameStats = @"BSGameStats";
 
         [self.bannerView.centerXAnchor constraintEqualToAnchor:self.boardView.centerXAnchor],
         [self.bannerView.centerYAnchor constraintEqualToAnchor:self.boardView.centerYAnchor],
-        [self.bannerView.widthAnchor constraintEqualToConstant:340.0],
-        [self.bannerView.heightAnchor constraintEqualToConstant:148.0],
+        [self.bannerView.widthAnchor constraintEqualToConstant:400.0],
+        [self.bannerView.heightAnchor constraintEqualToConstant:168.0],
 
-        [self.bannerTitleLabel.topAnchor constraintEqualToAnchor:self.bannerView.topAnchor constant:20.0],
+        [self.bannerTitleLabel.topAnchor constraintEqualToAnchor:self.bannerView.topAnchor constant:18.0],
         [self.bannerTitleLabel.centerXAnchor constraintEqualToAnchor:self.bannerView.centerXAnchor],
-        [self.bannerSubtitleLabel.topAnchor constraintEqualToAnchor:self.bannerTitleLabel.bottomAnchor constant:6.0],
-        [self.bannerSubtitleLabel.centerXAnchor constraintEqualToAnchor:self.bannerView.centerXAnchor],
+        [self.bannerSubtitleLabel.topAnchor constraintEqualToAnchor:self.bannerTitleLabel.bottomAnchor constant:8.0],
+        [self.bannerSubtitleLabel.leadingAnchor constraintEqualToAnchor:self.bannerView.leadingAnchor constant:18.0],
+        [self.bannerSubtitleLabel.trailingAnchor constraintEqualToAnchor:self.bannerView.trailingAnchor constant:-18.0],
 
         [bannerRestart.bottomAnchor constraintEqualToAnchor:self.bannerView.bottomAnchor constant:-18.0],
         [bannerRestart.centerXAnchor constraintEqualToAnchor:self.bannerView.centerXAnchor],
@@ -315,10 +288,11 @@ static NSString *const kPrefGameStats = @"BSGameStats";
     return tf;
 }
 
-- (NSButton *)makeHUDButton:(NSString *)title action:(SEL)action {
+- (NSButton *)makeHUDButton:(NSString *)title action:(SEL)action a11y:(NSString *)a11yLabel {
     NSButton *btn = [NSButton buttonWithTitle:title target:self action:action];
     btn.bezelStyle = NSBezelStyleRounded;
     btn.controlSize = NSControlSizeSmall;
+    [btn setAccessibilityLabel:a11yLabel];
     return btn;
 }
 
@@ -329,38 +303,6 @@ static NSString *const kPrefGameStats = @"BSGameStats";
     return s == 0 ? 1ULL : s;
 }
 
-- (void)recordRecentGame:(NSString *)gameID {
-    [self.recentGames removeObject:gameID];
-    [self.recentGames insertObject:gameID atIndex:0];
-    while (self.recentGames.count > 8) {
-        [self.recentGames removeLastObject];
-    }
-}
-
-- (void)recordDealPlayedForGame:(NSString *)gameID {
-    if (self.playedRecordedForDeal) return;
-    self.playedRecordedForDeal = YES;
-    NSMutableDictionary *entry = self.statsMap[gameID];
-    if (!entry) {
-        entry = [NSMutableDictionary dictionaryWithObjectsAndKeys:@0, @"played", @0, @"won", nil];
-        self.statsMap[gameID] = entry;
-    }
-    entry[@"played"] = @([entry[@"played"] integerValue] + 1);
-    [self savePreferences];
-}
-
-- (void)recordWinForGame:(NSString *)gameID {
-    if (self.winRecordedForDeal) return;
-    self.winRecordedForDeal = YES;
-    NSMutableDictionary *entry = self.statsMap[gameID];
-    if (!entry) {
-        entry = [NSMutableDictionary dictionaryWithObjectsAndKeys:@1, @"played", @0, @"won", nil];
-        self.statsMap[gameID] = entry;
-    }
-    entry[@"won"] = @([entry[@"won"] integerValue] + 1);
-    [self savePreferences];
-}
-
 - (void)invalidateDelayedTimer {
     if (self.delayedCallTimer) {
         [self.delayedCallTimer invalidate];
@@ -368,36 +310,30 @@ static NSString *const kPrefGameStats = @"BSGameStats";
     }
 }
 
-- (void)resetDealClock {
-    [self.clockTimer invalidate];
-    self.elapsedSeconds = 0;
-    __weak BSGameController *weakSelf = self;
-    self.clockTimer = [NSTimer scheduledTimerWithTimeInterval:1.0
-                                                      repeats:YES
-                                                        block:^(NSTimer * _Nonnull t) {
-        (void)t;
-        BSGameController *strong = weakSelf;
-        if (!strong || !strong->_engine) return;
-        bs_game_state_t st = bs_engine_get_state(strong->_engine);
-        if (st == BS_STATE_RUNNING) {
-            strong.elapsedSeconds += 1;
+- (void)ensureClockTimer {
+    if (!self.clockTimer) {
+        __weak BSGameController *weakSelf = self;
+        self.clockTimer = [NSTimer scheduledTimerWithTimeInterval:0.5
+                                                          repeats:YES
+                                                            block:^(NSTimer * _Nonnull t) {
+            (void)t;
+            BSGameController *strong = weakSelf;
+            if (!strong || !strong->_engine) return;
             [strong updateTimerDisplay];
-        }
-    }];
+        }];
+    }
     [self updateTimerDisplay];
 }
 
 - (void)updateTimerDisplay {
-    NSUInteger mins = self.elapsedSeconds / 60;
-    NSUInteger secs = self.elapsedSeconds % 60;
-    self.timerLabel.stringValue = [NSString stringWithFormat:@"%02lu:%02lu",
-                                   (unsigned long)mins, (unsigned long)secs];
+    self.timerLabel.stringValue = [self.statsStore formattedCurrentElapsedTime];
 }
 
 - (BOOL)loadGame:(NSString *)gameID seed:(uint64_t)seed {
     if (!_engine || gameID.length == 0) return NO;
 
     [self.boardView cancelActiveGesture];
+    [self.boardView clearKeyboardFocus];
     [self invalidateDelayedTimer];
     self.dealGen += 1;
 
@@ -406,23 +342,24 @@ static NSString *const kPrefGameStats = @"BSGameStats";
         return NO;
     }
 
-    self.currentGameID = gameID;
     uint64_t useSeed = seed != 0 ? seed : [self randomSeed];
     st = bs_engine_new_game(_engine, useSeed);
     if (st != BS_OK) {
         return NO;
     }
 
+    self.currentGameID = gameID;
     self.currentSeed = useSeed;
-    self.winRecordedForDeal = NO;
-    self.playedRecordedForDeal = NO;
     self.transientHintText = nil;
-    [self recordRecentGame:gameID];
-    [self recordDealPlayedForGame:gameID];
-    [self resetDealClock];
+
+    [self.statsStore beginDealForGame:gameID];
+    [self.statsStore recordRecentGame:gameID];
+    [self.statsStore setSavedLastGameID:gameID];
+
+    [self ensureClockTimer];
     [self rebuildDynamicMenus];
     [self refreshAfterEngineAction:NO];
-    [self savePreferences];
+    [self.window makeFirstResponder:self.boardView];
     return YES;
 }
 
@@ -438,11 +375,10 @@ static NSString *const kPrefGameStats = @"BSGameStats";
     }
 
     self.currentSeed = useSeed;
-    self.winRecordedForDeal = NO;
-    self.playedRecordedForDeal = NO;
     self.transientHintText = nil;
-    [self recordDealPlayedForGame:self.currentGameID];
-    [self resetDealClock];
+    [self.statsStore beginDealForGame:self.currentGameID];
+
+    [self ensureClockTimer];
     [self rebuildDynamicMenus];
     [self refreshAfterEngineAction:NO];
 }
@@ -485,7 +421,8 @@ static NSString *const kPrefGameStats = @"BSGameStats";
     }
 
     self.transientHintText = nil;
-    [self resetDealClock];
+    /* Intentionally preserve statsStore.scoredDealId & monotonic elapsed clock across Restart! */
+    [self ensureClockTimer];
     [self refreshAfterEngineAction:NO];
 }
 
@@ -494,8 +431,21 @@ static NSString *const kPrefGameStats = @"BSGameStats";
     if (!_engine || [self isBoardInteractionBlocked]) return;
     [self.boardView cancelActiveGesture];
     self.transientHintText = nil;
-    (void)bs_engine_deal(_engine);
+    BOOL wasWon = self.statsStore.dealWon;
+    bs_status_t st = bs_engine_deal(_engine);
+    if (st == BS_OK) {
+        [self.statsStore recordAcceptedMove];
+    }
     [self refreshAfterEngineAction:NO];
+    if (st == BS_OK) {
+        if (!wasWon && bs_engine_get_state(_engine) == BS_STATE_WON) {
+            [self.soundEngine playCue:BSSoundCueWin];
+        } else {
+            [self.soundEngine playCue:BSSoundCueDeal];
+        }
+    } else if (st == BS_REJECTED) {
+        [self.soundEngine playCue:BSSoundCueRejected];
+    }
 }
 
 - (void)undoAction:(nullable id)sender {
@@ -532,20 +482,92 @@ static NSString *const kPrefGameStats = @"BSGameStats";
     [self refreshAfterEngineAction:YES];
 }
 
-- (void)showGamePicker:(nullable id)sender {
-    (void)sender;
+- (BSGamePickerController *)ensurePickerController {
     if (!self.pickerController) {
-        self.pickerController = [[BSGamePickerController alloc] initWithStats:self.statsMap
-                                                                  currentGame:self.currentGameID];
+        self.pickerController = [[BSGamePickerController alloc] initWithStatsStore:self.statsStore
+                                                                       currentGame:self.currentGameID];
         __weak BSGameController *weakSelf = self;
         self.pickerController.onSelectGame = ^(NSString * _Nonnull selectedGame) {
             [weakSelf loadGame:selectedGame seed:0];
         };
+        self.pickerController.onToggleFavorite = ^(NSString * _Nonnull gameID) {
+            BSGameController *strong = weakSelf;
+            if (!strong) return;
+            [strong.statsStore toggleFavoriteForGame:gameID];
+            [strong.pickerController reloadWithStatsStore:strong.statsStore currentGame:strong.currentGameID];
+            [strong rebuildDynamicMenus];
+        };
     } else {
-        [self.pickerController reloadWithStats:self.statsMap currentGame:self.currentGameID];
+        [self.pickerController reloadWithStatsStore:self.statsStore currentGame:self.currentGameID];
     }
-    [self.pickerController showWindow:nil];
-    [self.pickerController.window makeKeyAndOrderFront:nil];
+    return self.pickerController;
+}
+
+- (void)showGamePicker:(nullable id)sender {
+    (void)sender;
+    BSGamePickerController *picker = [self ensurePickerController];
+    [picker showWindow:nil];
+    [picker.window makeKeyAndOrderFront:nil];
+}
+
+- (BSStatsWindowController *)ensureStatsWindowController {
+    if (!self.statsWindowController) {
+        self.statsWindowController = [[BSStatsWindowController alloc] initWithStatsStore:self.statsStore
+                                                                             currentGame:self.currentGameID];
+        __weak BSGameController *weakSelf = self;
+        self.statsWindowController.onResetCurrentGame = ^(NSString * _Nonnull gameID) {
+            BSGameController *strong = weakSelf;
+            if (!strong) return;
+            BOOL won = (strong->_engine && bs_engine_get_state(strong->_engine) == BS_STATE_WON);
+            [strong.statsStore resetStatsForGame:gameID currentlyWon:won];
+            [strong refreshOpenPanels];
+        };
+        self.statsWindowController.onResetAllStats = ^{
+            BSGameController *strong = weakSelf;
+            if (!strong) return;
+            BOOL won = (strong->_engine && bs_engine_get_state(strong->_engine) == BS_STATE_WON);
+            [strong.statsStore resetAllStatsWithCurrentlyWon:won];
+            [strong refreshOpenPanels];
+        };
+    } else {
+        [self.statsWindowController reloadWithStatsStore:self.statsStore currentGame:self.currentGameID];
+    }
+    return self.statsWindowController;
+}
+
+- (void)showStatistics:(nullable id)sender {
+    (void)sender;
+    BSStatsWindowController *sc = [self ensureStatsWindowController];
+    [sc showWindow:nil];
+    [sc.window makeKeyAndOrderFront:nil];
+}
+
+- (void)refreshOpenPanels {
+    if (self.statsWindowController) {
+        [self.statsWindowController reloadWithStatsStore:self.statsStore currentGame:self.currentGameID];
+    }
+    if (self.pickerController) {
+        [self.pickerController reloadWithStatsStore:self.statsStore currentGame:self.currentGameID];
+    }
+}
+
+- (void)toggleFavoriteAction:(nullable id)sender {
+    (void)sender;
+    if (self.currentGameID.length == 0) return;
+    [self.statsStore toggleFavoriteForGame:self.currentGameID];
+    [self rebuildDynamicMenus];
+    [self refreshOpenPanels];
+}
+
+- (void)toggleSoundEffectsAction:(nullable id)sender {
+    (void)sender;
+    BOOL next = !self.soundEngine.enabled;
+    self.soundEngine.enabled = next;
+    self.statsStore.soundEffectsEnabled = next;
+    if (!next) {
+        [self.soundEngine stopActiveSound];
+    }
+    [self rebuildDynamicMenus];
 }
 
 - (void)switchToGameFromMenu:(NSMenuItem *)sender {
@@ -637,13 +659,21 @@ static NSString *const kPrefGameStats = @"BSGameStats";
     return [self toggleOptionBit:bit];
 }
 
+- (BOOL)selectDeckByName:(NSString *)deckName {
+    if (deckName.length == 0) return NO;
+    if (![self.deckCache loadDeck:deckName error:nil]) {
+        return NO;
+    }
+    [self.boardView cancelActiveGesture];
+    [self rebuildDynamicMenus];
+    [self.statsStore setSavedActiveDeckName:deckName];
+    return YES;
+}
+
 - (void)selectDeckAction:(NSMenuItem *)sender {
     NSString *deckName = sender.representedObject;
-    if (![deckName isKindOfClass:[NSString class]]) return;
-    if ([self.deckCache loadDeck:deckName error:nil]) {
-        [self.boardView cancelActiveGesture];
-        [self rebuildDynamicMenus];
-        [self savePreferences];
+    if ([deckName isKindOfClass:[NSString class]]) {
+        [self selectDeckByName:deckName];
     }
 }
 
@@ -652,7 +682,7 @@ static NSString *const kPrefGameStats = @"BSGameStats";
     self.boardView.feltTheme = theme;
     [self.boardView setNeedsDisplay:YES];
     [self rebuildDynamicMenus];
-    [self savePreferences];
+    [self.statsStore setSavedFeltTheme:(NSInteger)theme];
 }
 
 - (void)scheduleDelayedTimerForGen:(uint64_t)gen {
@@ -667,8 +697,13 @@ static NSString *const kPrefGameStats = @"BSGameStats";
         strong.delayedCallTimer = nil;
         if (gen != strong.dealGen) return;
         if (bs_engine_has_delayed_call(strong->_engine)) {
+            [strong.boardView clearKeyboardPickup];
+            BOOL wasWon = strong.statsStore.dealWon;
             (void)bs_engine_run_delayed_call(strong->_engine);
             [strong refreshAfterEngineAction:NO];
+            if (!wasWon && bs_engine_get_state(strong->_engine) == BS_STATE_WON) {
+                [strong.soundEngine playCue:BSSoundCueWin];
+            }
         }
     }];
 }
@@ -688,13 +723,15 @@ static NSString *const kPrefGameStats = @"BSGameStats";
     self.window.title = [NSString stringWithFormat:@"BetterSolitaire — %@", displayTitle];
 
     uint32_t feats = bs_engine_get_features(_engine);
-    if ((feats & BS_FEATURE_SCORE_HIDDEN) != 0) {
+    BOOL scoreHidden = (feats & BS_FEATURE_SCORE_HIDDEN) != 0;
+    NSString *scoreStr = nil;
+    if (scoreHidden) {
         self.scoreLabel.hidden = YES;
     } else {
         self.scoreLabel.hidden = NO;
         const char *sc = bs_engine_get_score(_engine);
-        NSString *scStr = sc ? [NSString stringWithUTF8String:sc] : @"0";
-        self.scoreLabel.stringValue = [NSString stringWithFormat:@"Score: %@", scStr];
+        scoreStr = sc ? [NSString stringWithUTF8String:sc] : @"0";
+        self.scoreLabel.stringValue = [NSString stringWithFormat:@"Score: %@", scoreStr];
     }
 
     if (self.transientHintText.length > 0) {
@@ -714,20 +751,32 @@ static NSString *const kPrefGameStats = @"BSGameStats";
     self.btnHint.enabled = !autoplay && (state == BS_STATE_BEGIN || state == BS_STATE_RUNNING);
 
     if (state == BS_STATE_WON) {
-        [self recordWinForGame:self.currentGameID];
+        [self.statsStore recordWinWithScoreText:scoreStr scoreHidden:scoreHidden];
+        [self updateTimerDisplay];
+        NSString *timeStr = [self.statsStore formattedCurrentElapsedTime];
+        NSMutableString *sub = [NSMutableString stringWithFormat:@"%@ • Time: %@", displayTitle, timeStr];
+        if (!scoreHidden && scoreStr.length > 0) {
+            [sub appendFormat:@" • Score: %@", scoreStr];
+        }
+        if (self.statsStore.isNewBestTimeForDeal) {
+            [sub appendString:@"\n★ New Best Time!"];
+        }
         self.bannerTitleLabel.stringValue = @"You Won!";
-        self.bannerSubtitleLabel.stringValue = [NSString stringWithFormat:@"%@ completed in %@",
-                                                displayTitle, self.timerLabel.stringValue];
+        self.bannerSubtitleLabel.stringValue = sub;
         self.bannerUndoButton.enabled = [self canPerformUndo];
         self.bannerView.hidden = NO;
     } else if (state == BS_STATE_OVER) {
+        [self updateTimerDisplay];
         self.bannerTitleLabel.stringValue = @"No More Moves";
         self.bannerSubtitleLabel.stringValue = @"Try Undo, Restart, or a New Deal.";
         self.bannerUndoButton.enabled = [self canPerformUndo];
         self.bannerView.hidden = NO;
     } else {
+        [self updateTimerDisplay];
         self.bannerView.hidden = YES;
     }
+
+    [self refreshOpenPanels];
 
     if (autoplay) {
         if (!self.delayedCallTimer) {
@@ -772,12 +821,15 @@ static NSString *const kPrefGameStats = @"BSGameStats";
 
     if (self.recentsMenu) {
         [self.recentsMenu removeAllItems];
-        if (self.recentGames.count == 0) {
+        NSArray<NSString *> *recents = [self.statsStore recentGameIDs];
+        if (recents.count == 0) {
             NSMenuItem *empty = [[NSMenuItem alloc] initWithTitle:@"No Recent Games" action:nil keyEquivalent:@""];
             empty.enabled = NO;
             [self.recentsMenu addItem:empty];
         } else {
-            for (NSString *gid in self.recentGames) {
+            NSUInteger limit = MIN((NSUInteger)8, recents.count);
+            for (NSUInteger i = 0; i < limit; ++i) {
+                NSString *gid = recents[i];
                 char buf[128] = {0};
                 bs_catalog_format_display_name(gid.UTF8String, buf, sizeof(buf));
                 NSMenuItem *item = [[NSMenuItem alloc] initWithTitle:[NSString stringWithUTF8String:buf]
@@ -805,6 +857,16 @@ static NSString *const kPrefGameStats = @"BSGameStats";
                 ? NSControlStateValueOn : NSControlStateValueOff;
         }
     }
+
+    if (self.soundMenuItem) {
+        self.soundMenuItem.state = self.soundEngine.enabled ? NSControlStateValueOn : NSControlStateValueOff;
+    }
+
+    if (self.favoriteMenuItem) {
+        BOOL isFav = [self.statsStore isFavoriteGame:self.currentGameID];
+        self.favoriteMenuItem.state = isFav ? NSControlStateValueOn : NSControlStateValueOff;
+        self.favoriteMenuItem.title = isFav ? @"Remove from Favorites" : @"Add to Favorites";
+    }
 }
 
 #pragma mark - NSMenuItemValidation
@@ -829,6 +891,15 @@ static NSString *const kPrefGameStats = @"BSGameStats";
     }
     if (action == @selector(restartDeal:)) {
         return state >= BS_STATE_BEGIN;
+    }
+    if (action == @selector(toggleSoundEffectsAction:)) {
+        menuItem.state = self.soundEngine.enabled ? NSControlStateValueOn : NSControlStateValueOff;
+        return YES;
+    }
+    if (action == @selector(toggleFavoriteAction:)) {
+        BOOL isFav = [self.statsStore isFavoriteGame:self.currentGameID];
+        menuItem.state = isFav ? NSControlStateValueOn : NSControlStateValueOff;
+        return YES;
     }
     return YES;
 }
@@ -864,24 +935,66 @@ static NSString *const kPrefGameStats = @"BSGameStats";
 
 - (bs_status_t)boardViewDidMoveFromSlot:(int)srcSlotID toSlot:(int)dstSlotID cardCount:(size_t)cardCount {
     if (!_engine) return BS_ERR_INVALID_ARG;
+    [self.boardView clearKeyboardPickup];
     self.transientHintText = nil;
+    BOOL wasWon = self.statsStore.dealWon;
     bs_status_t st = bs_engine_move_cards(_engine, srcSlotID, dstSlotID, cardCount);
+    if (st == BS_OK) {
+        [self.statsStore recordAcceptedMove];
+    }
     [self refreshAfterEngineAction:NO];
+    if (st == BS_OK) {
+        if (!wasWon && bs_engine_get_state(_engine) == BS_STATE_WON) {
+            [self.soundEngine playCue:BSSoundCueWin];
+        } else {
+            [self.soundEngine playCue:BSSoundCueMove];
+        }
+    } else if (st == BS_REJECTED) {
+        [self.soundEngine playCue:BSSoundCueRejected];
+    }
     return st;
 }
 
 - (void)boardViewDidClickSlot:(int)slotID {
     if (!_engine) return;
+    [self.boardView clearKeyboardPickup];
     self.transientHintText = nil;
-    (void)bs_engine_click(_engine, slotID);
+    BOOL wasWon = self.statsStore.dealWon;
+    bs_status_t st = bs_engine_click(_engine, slotID);
+    if (st == BS_OK) {
+        [self.statsStore recordAcceptedMove];
+    }
     [self refreshAfterEngineAction:NO];
+    if (st == BS_OK) {
+        if (!wasWon && bs_engine_get_state(_engine) == BS_STATE_WON) {
+            [self.soundEngine playCue:BSSoundCueWin];
+        } else {
+            [self.soundEngine playCue:BSSoundCueMove];
+        }
+    } else if (st == BS_REJECTED) {
+        [self.soundEngine playCue:BSSoundCueRejected];
+    }
 }
 
 - (void)boardViewDidDoubleClickSlot:(int)slotID {
     if (!_engine) return;
+    [self.boardView clearKeyboardPickup];
     self.transientHintText = nil;
-    (void)bs_engine_double_click(_engine, slotID);
+    BOOL wasWon = self.statsStore.dealWon;
+    bs_status_t st = bs_engine_double_click(_engine, slotID);
+    if (st == BS_OK) {
+        [self.statsStore recordAcceptedMove];
+    }
     [self refreshAfterEngineAction:NO];
+    if (st == BS_OK) {
+        if (!wasWon && bs_engine_get_state(_engine) == BS_STATE_WON) {
+            [self.soundEngine playCue:BSSoundCueWin];
+        } else {
+            [self.soundEngine playCue:BSSoundCueMove];
+        }
+    } else if (st == BS_REJECTED) {
+        [self.soundEngine playCue:BSSoundCueRejected];
+    }
 }
 
 #pragma mark - Observable State Helpers
@@ -898,6 +1011,10 @@ static NSString *const kPrefGameStats = @"BSGameStats";
     return self.statusLabel.stringValue ?: @"";
 }
 
+- (NSString *)currentTimerText {
+    return self.timerLabel.stringValue ?: @"";
+}
+
 - (BOOL)isScoreHidden {
     return self.scoreLabel.hidden;
 }
@@ -908,6 +1025,10 @@ static NSString *const kPrefGameStats = @"BSGameStats";
 
 - (NSString *)bannerTitleText {
     return self.bannerTitleLabel.stringValue ?: @"";
+}
+
+- (NSString *)bannerSubtitleText {
+    return self.bannerSubtitleLabel.stringValue ?: @"";
 }
 
 - (BOOL)canPerformDeal {
@@ -924,11 +1045,7 @@ static NSString *const kPrefGameStats = @"BSGameStats";
 }
 
 - (NSDictionary<NSString *, NSDictionary *> *)gameStatsSnapshot {
-    NSMutableDictionary *copy = [NSMutableDictionary dictionaryWithCapacity:self.statsMap.count];
-    for (NSString *k in self.statsMap) {
-        copy[k] = [self.statsMap[k] copy];
-    }
-    return copy;
+    return [self.statsStore statsDictionarySnapshot];
 }
 
 @end

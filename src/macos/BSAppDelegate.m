@@ -54,6 +54,14 @@
     [gameMenu addItem:[NSMenuItem separatorItem]];
     [gameMenu addItemWithTitle:@"Select Game…" action:@selector(showGamePicker:) keyEquivalent:@"g"].target = ctrl;
 
+    ctrl.favoriteMenuItem = [gameMenu addItemWithTitle:@"Add to Favorites"
+                                                action:@selector(toggleFavoriteAction:)
+                                         keyEquivalent:@"F"];
+    ctrl.favoriteMenuItem.keyEquivalentModifierMask = NSEventModifierFlagCommand | NSEventModifierFlagShift;
+    ctrl.favoriteMenuItem.target = ctrl;
+
+    [gameMenu addItemWithTitle:@"Statistics…" action:@selector(showStatistics:) keyEquivalent:@"i"].target = ctrl;
+
     NSMenuItem *quickItem = [[NSMenuItem alloc] initWithTitle:@"Quick Switch" action:nil keyEquivalent:@""];
     NSMenu *quickMenu = [[NSMenu alloc] initWithTitle:@"Quick Switch"];
     for (NSString *gid in @[@"klondike", @"freecell", @"spider"]) {
@@ -131,6 +139,12 @@
     ctrl.themesMenu = themesMenu;
     [viewMenu addItem:themesItem];
 
+    [viewMenu addItem:[NSMenuItem separatorItem]];
+    ctrl.soundMenuItem = [viewMenu addItemWithTitle:@"Sound Effects"
+                                             action:@selector(toggleSoundEffectsAction:)
+                                      keyEquivalent:@""];
+    ctrl.soundMenuItem.target = ctrl;
+
     /* Window Menu */
     NSMenuItem *winItem = [[NSMenuItem alloc] init];
     [menubar addItem:winItem];
@@ -146,10 +160,10 @@
 - (void)showAboutPanel:(id)sender {
     (void)sender;
     NSAttributedString *credits = [[NSAttributedString alloc]
-        initWithString:@"BetterSolitaire (Phase 1)\n"
+        initWithString:@"BetterSolitaire (Phase 2)\n"
                        @"91 Solitaire games derived from GNOME AisleRiot (GPL-3.0-or-later).\n"
                        @"Embedded Scheme runtime: s7 (0BSD).\n"
-                       @"Card decks: Anglo Poker, Simplistic, Tango Nuevo, Minimum (LGPL-3.0+ / GPL-3.0+ / CC0)."];
+                       @"Card decks: Anglo Poker, Simplistic, Tango Nuevo, Minimum, Minimum Dark, Neoclassical, Neoclassical 4-Color (LGPL-3.0+ / GPL-3.0+ / CC0 / CC-BY-4.0 / OFL-1.1)."];
     [NSApp orderFrontStandardAboutPanelWithOptions:@{
         NSAboutPanelOptionApplicationName: @"BetterSolitaire",
         NSAboutPanelOptionApplicationVersion: @"1.0",
@@ -210,6 +224,66 @@
     [boardView mouseDragged:drag1];
     [boardView mouseDragged:drag2];
     [boardView mouseUp:up];
+}
+
+- (void)sendSyntheticKey:(NSString *)chars
+                 keyCode:(unsigned short)keyCode
+               modifiers:(NSEventModifierFlags)modifiers
+                  window:(NSWindow *)window {
+    NSEvent *ev = [NSEvent keyEventWithType:NSEventTypeKeyDown
+                                   location:NSMakePoint(10, 10)
+                              modifierFlags:modifiers
+                                  timestamp:[[NSProcessInfo processInfo] systemUptime]
+                               windowNumber:window.windowNumber
+                                    context:nil
+                                 characters:chars
+                charactersIgnoringModifiers:chars
+                                  isARepeat:NO
+                                    keyCode:keyCode];
+    [window sendEvent:ev];
+}
+
+- (BOOL)navigateViaArrowsToSlotID:(int)targetSlotID controller:(BSGameController *)ctrl {
+    BSBoardView *bv = ctrl.boardView;
+    if (!bv.focusVisible) {
+        NSString *rightStr = [NSString stringWithFormat:@"%C", (unichar)NSRightArrowFunctionKey];
+        [self sendSyntheticKey:rightStr keyCode:124 modifiers:0 window:ctrl.window];
+    }
+    for (int step = 0; step < 36; ++step) {
+        if (bv.focusVisible && bv.focusedSlotID == targetSlotID) {
+            return YES;
+        }
+        const bs_board_layout_t *lay = bv.currentLayout;
+        const bs_layout_slot_t *cur = bs_layout_find_slot_by_id(lay, bv.focusedSlotID);
+        const bs_layout_slot_t *dst = bs_layout_find_slot_by_id(lay, targetSlotID);
+        if (!cur || !dst || !dst->visible) {
+            return NO;
+        }
+        double cx = cur->slot_rect.x + cur->slot_rect.w * 0.5;
+        double cy = cur->slot_rect.y + cur->slot_rect.h * 0.5;
+        double tx = dst->slot_rect.x + dst->slot_rect.w * 0.5;
+        double ty = dst->slot_rect.y + dst->slot_rect.h * 0.5;
+        if (fabs(ty - cy) > lay->card_h * 0.5) {
+            if (ty < cy) {
+                [self sendSyntheticKey:[NSString stringWithFormat:@"%C", (unichar)NSUpArrowFunctionKey]
+                               keyCode:126 modifiers:0 window:ctrl.window];
+            } else {
+                [self sendSyntheticKey:[NSString stringWithFormat:@"%C", (unichar)NSDownArrowFunctionKey]
+                               keyCode:125 modifiers:0 window:ctrl.window];
+            }
+        } else if (fabs(tx - cx) > 1.0) {
+            if (tx < cx) {
+                [self sendSyntheticKey:[NSString stringWithFormat:@"%C", (unichar)NSLeftArrowFunctionKey]
+                               keyCode:123 modifiers:0 window:ctrl.window];
+            } else {
+                [self sendSyntheticKey:[NSString stringWithFormat:@"%C", (unichar)NSRightArrowFunctionKey]
+                               keyCode:124 modifiers:0 window:ctrl.window];
+            }
+        } else {
+            break;
+        }
+    }
+    return bv.focusVisible && bv.focusedSlotID == targetSlotID;
 }
 
 - (BOOL)verifyPNGNonBlank:(NSData *)pngData label:(NSString *)label {
@@ -285,19 +359,67 @@
     }
     NSData *png = [ctrl.boardView renderPNGSnapshotWithSize:NSMakeSize(1120, 740)];
     BOOL ok = [self verifyPNGNonBlank:png label:gameID];
+    BOOL zeroSideEffects = (ctrl.statsStore.defaultsWriteCount == 0 && ctrl.soundEngine.actualPlaybackCount == 0);
     [ctrl shutdownEngine];
     bs_engine_destroy(eng);
-    if (!ok) return 1;
+    if (!ok || !zeroSideEffects) {
+        fprintf(stderr, "FAIL: Verify bundle side-effect check failed (ok=%d, writes=%lu, audio=%lu)\n",
+                ok, (unsigned long)ctrl.statsStore.defaultsWriteCount,
+                (unsigned long)ctrl.soundEngine.actualPlaybackCount);
+        return 1;
+    }
 
-    printf("VERIFY BUNDLE OK: %s (games=%s, decks=%s, slots=%zu)\n",
+    printf("VERIFY BUNDLE OK: %s (games=%s, decks=%s, slots=%zu, writes=0, audio=0)\n",
            gameID.UTF8String, gamesDir.UTF8String, decksDir.UTF8String,
            ctrl.boardView.currentLayout->slot_count);
     return 0;
 }
 
+- (BOOL)verifyWavData:(NSData *)wav label:(NSString *)label {
+    if (!wav || wav.length <= 44) {
+        fprintf(stderr, "FAIL [sound:%s]: WAV missing or too short (%lu)\n",
+                label.UTF8String, (unsigned long)wav.length);
+        return NO;
+    }
+    const uint8_t *b = (const uint8_t *)wav.bytes;
+    if (memcmp(b + 0, "RIFF", 4) != 0 || memcmp(b + 8, "WAVE", 4) != 0 ||
+        memcmp(b + 12, "fmt ", 4) != 0 || memcmp(b + 36, "data", 4) != 0) {
+        fprintf(stderr, "FAIL [sound:%s]: invalid RIFF/WAVE header\n", label.UTF8String);
+        return NO;
+    }
+    uint32_t riffSz = (uint32_t)b[4] | ((uint32_t)b[5] << 8) | ((uint32_t)b[6] << 16) | ((uint32_t)b[7] << 24);
+    uint16_t audioFmt = (uint16_t)b[20] | ((uint16_t)b[21] << 8);
+    uint16_t channels = (uint16_t)b[22] | ((uint16_t)b[23] << 8);
+    uint16_t bitsPerSample = (uint16_t)b[34] | ((uint16_t)b[35] << 8);
+    uint32_t dataSz = (uint32_t)b[40] | ((uint32_t)b[41] << 8) | ((uint32_t)b[42] << 16) | ((uint32_t)b[43] << 24);
+    if (riffSz + 8u != wav.length || dataSz + 44u != wav.length ||
+        audioFmt != 1u || channels != 1u || bitsPerSample != 16u) {
+        fprintf(stderr, "FAIL [sound:%s]: unexpected WAV format (fmt=%u ch=%u bps=%u data=%u len=%lu)\n",
+                label.UTF8String, audioFmt, channels, bitsPerSample, dataSz, (unsigned long)wav.length);
+        return NO;
+    }
+    size_t nSamples = dataSz / 2u;
+    int maxAbs = 0;
+    for (size_t i = 0; i < nSamples; ++i) {
+        uint16_t u = (uint16_t)b[44 + i * 2u] | ((uint16_t)b[44 + i * 2u + 1u] << 8);
+        int16_t s = (int16_t)u;
+        int a = s < 0 ? -s : s;
+        if (a > maxAbs) maxAbs = a;
+    }
+    if (maxAbs == 0 || maxAbs > 12000) {
+        fprintf(stderr, "FAIL [sound:%s]: sample peak %d out of quiet bounds (1..12000)\n",
+                label.UTF8String, maxAbs);
+        return NO;
+    }
+    return YES;
+}
+
 #pragma mark - --smoke-test
 
 - (int)runSmokeTest:(NSString *)outDir {
+    NSDictionary *prefsBefore = [[[NSUserDefaults standardUserDefaults]
+        persistentDomainForName:@"com.bettersolitaire.app"] copy];
+
     NSError *fmErr = nil;
     [[NSFileManager defaultManager] createDirectoryAtPath:outDir
                               withIntermediateDirectories:YES
@@ -762,7 +884,458 @@
     [specialsPNG writeToFile:[outDir stringByAppendingPathComponent:@"specials.png"] atomically:YES];
     printf("SMOKE OK: Card specials strip rendered (rank 14 Ace-high, jokers, face-down back)\n");
 
+    /* 6. Phase 2 Keyboard Responder Chain Tests (Return click, Space move, Shift+Return double-click, resize preserve, Escape, stale focus) */
+    [ctrl loadGame:@"klondike" seed:klondikeSeed];
+    [ctrl.boardView reloadLayoutAndDisplay];
+    if (![ctrl.window makeFirstResponder:ctrl.boardView] || ctrl.window.firstResponder != ctrl.boardView) {
+        fprintf(stderr, "FAIL [kbd]: boardView failed to become firstResponder\n");
+        return 1;
+    }
+
+    const bs_engine_t *kbEng = [ctrl engineHandle];
+    size_t kbStockStart = bs_engine_get_slot(kbEng, 0)->card_count;
+    size_t kbWasteStart = bs_engine_get_slot(kbEng, 1)->card_count;
+    if (![self navigateViaArrowsToSlotID:0 controller:ctrl]) {
+        fprintf(stderr, "FAIL [kbd]: failed navigating to Klondike stock slot 0\n");
+        return 1;
+    }
+    [self sendSyntheticKey:@"\r" keyCode:36 modifiers:0 window:ctrl.window];
+    if (bs_engine_get_slot(kbEng, 0)->card_count != kbStockStart - 1u ||
+        bs_engine_get_slot(kbEng, 1)->card_count != kbWasteStart + 1u) {
+        fprintf(stderr, "FAIL [kbd]: Return on stock did not deal 1 card\n");
+        return 1;
+    }
+
+    /* Space pickup on legalSrc, preserve focus/pickup across resize, Space drop on legalDst */
+    const bs_layout_slot_t *kbDstL = bs_layout_find_slot_by_id(ctrl.boardView.currentLayout, legalDst);
+    size_t kbDstBefore = bs_engine_get_slot(kbEng, kbDstL->slot_index)->card_count;
+    if (![self navigateViaArrowsToSlotID:legalSrc controller:ctrl]) {
+        fprintf(stderr, "FAIL [kbd]: failed navigating to legalSrc %d\n", legalSrc);
+        return 1;
+    }
+    [self sendSyntheticKey:@" " keyCode:49 modifiers:0 window:ctrl.window];
+    if (!ctrl.boardView.hasKeyboardPickup || ctrl.boardView.pickupSlotID != legalSrc) {
+        fprintf(stderr, "FAIL [kbd]: Space did not activate pickup on slot %d\n", legalSrc);
+        return 1;
+    }
+    /* Window resize alone must preserve valid focus & pickup */
+    [ctrl.boardView setFrameSize:NSMakeSize(960, 600)];
+    [ctrl.boardView setFrameSize:NSMakeSize(1120, 668)];
+    if (!ctrl.boardView.focusVisible || ctrl.boardView.focusedSlotID != legalSrc ||
+        !ctrl.boardView.hasKeyboardPickup || ctrl.boardView.pickupSlotID != legalSrc) {
+        fprintf(stderr, "FAIL [kbd]: resize lost keyboard focus or pickup\n");
+        return 1;
+    }
+    if (![self navigateViaArrowsToSlotID:legalDst controller:ctrl]) {
+        fprintf(stderr, "FAIL [kbd]: failed navigating to legalDst %d\n", legalDst);
+        return 1;
+    }
+    [self sendSyntheticKey:@" " keyCode:49 modifiers:0 window:ctrl.window];
+    if (bs_engine_get_slot(kbEng, kbDstL->slot_index)->card_count != kbDstBefore + 1u ||
+        ctrl.boardView.hasKeyboardPickup) {
+        fprintf(stderr, "FAIL [kbd]: Space drop on legalDst %d failed\n", legalDst);
+        return 1;
+    }
+
+    /* Shift+Return double-click on exposed Ace */
+    size_t kbFoundBefore = 0;
+    for (size_t i = 0; i < bs_engine_get_slot_count(kbEng); ++i) {
+        const bs_slot_t *s = bs_engine_get_slot(kbEng, i);
+        if (s->type == BS_SLOT_FOUNDATION) kbFoundBefore += s->card_count;
+    }
+    if (![self navigateViaArrowsToSlotID:aceSlotID controller:ctrl]) {
+        fprintf(stderr, "FAIL [kbd]: failed navigating to aceSlotID %d\n", aceSlotID);
+        return 1;
+    }
+    [self sendSyntheticKey:@"\r" keyCode:36 modifiers:NSEventModifierFlagShift window:ctrl.window];
+    size_t kbFoundAfter = 0;
+    for (size_t i = 0; i < bs_engine_get_slot_count(kbEng); ++i) {
+        const bs_slot_t *s = bs_engine_get_slot(kbEng, i);
+        if (s->type == BS_SLOT_FOUNDATION) kbFoundAfter += s->card_count;
+    }
+    if (kbFoundAfter != kbFoundBefore + 1u) {
+        fprintf(stderr, "FAIL [kbd]: Shift+Return on Ace did not move card to foundation\n");
+        return 1;
+    }
+
+    /* Stale focus recovery when focused waste card is undone, plus Escape clear */
+    if (![self navigateViaArrowsToSlotID:1 controller:ctrl]) return 1;
+    [ctrl undoAction:nil]; /* Undo Ace double-click */
+    [ctrl undoAction:nil]; /* Undo tableau move */
+    [ctrl undoAction:nil]; /* Undo stock deal -> Waste becomes empty! */
+    if (!ctrl.boardView.focusVisible || ctrl.boardView.focusedSlotID != 1 || ctrl.boardView.focusedCardIndex != -1) {
+        fprintf(stderr, "FAIL [kbd]: stale focus recovery on emptied Waste failed (slot=%d, cidx=%d)\n",
+                ctrl.boardView.focusedSlotID, ctrl.boardView.focusedCardIndex);
+        return 1;
+    }
+    [self sendSyntheticKey:@"\x1b" keyCode:53 modifiers:0 window:ctrl.window];
+    if (ctrl.boardView.focusVisible || ctrl.boardView.hasKeyboardPickup) {
+        fprintf(stderr, "FAIL [kbd]: Escape did not clear focus ring\n");
+        return 1;
+    }
+    printf("SMOKE OK: Keyboard Klondike (Return click, Space pickup/drop + resize preserve, Shift+Return Ace, stale recovery, Escape)\n");
+
+    /* 7. Treize same-pile keyboard pairing + refusal on wrong card */
+    uint64_t trKbdSeed = 0;
+    int trKbdClicks = 0;
+    for (uint64_t s = 1; s <= 300 && trKbdSeed == 0; ++s) {
+        [ctrl loadGame:@"treize" seed:s];
+        const bs_engine_t *te = [ctrl engineHandle];
+        for (int c = 1; c <= 14; ++c) {
+            if (bs_engine_click((bs_engine_t *)te, 0) != BS_OK) break;
+            const bs_slot_t *s2 = bs_engine_get_slot(te, 2);
+            if (s2 && s2->card_count >= 3) {
+                bool okDrop = false;
+                bs_engine_drop_valid((bs_engine_t *)te, 2, 2, 1, &okDrop);
+                if (okDrop) {
+                    trKbdSeed = s;
+                    trKbdClicks = c;
+                    break;
+                }
+            }
+        }
+    }
+    if (trKbdSeed == 0) {
+        fprintf(stderr, "FAIL [treize-kbd]: could not find >=3-card same-pile pair in seeds 1..300\n");
+        return 1;
+    }
+    [ctrl loadGame:@"treize" seed:trKbdSeed];
+    [ctrl.window makeFirstResponder:ctrl.boardView];
+    for (int c = 0; c < trKbdClicks; ++c) {
+        if (![self navigateViaArrowsToSlotID:0 controller:ctrl]) return 1;
+        [self sendSyntheticKey:@"\r" keyCode:36 modifiers:0 window:ctrl.window];
+    }
+    const bs_engine_t *trkEng = [ctrl engineHandle];
+    size_t trkCountBefore = bs_engine_get_slot(trkEng, 2)->card_count;
+    if (trkCountBefore < 3 || ![self navigateViaArrowsToSlotID:2 controller:ctrl]) {
+        fprintf(stderr, "FAIL [treize-kbd]: setup failed (count=%zu)\n", trkCountBefore);
+        return 1;
+    }
+    int topCidx = (int)(trkCountBefore - 1u);
+    if (ctrl.boardView.focusedCardIndex != topCidx) {
+        fprintf(stderr, "FAIL [treize-kbd]: focus did not land on top card (%d vs %d)\n",
+                ctrl.boardView.focusedCardIndex, topCidx);
+        return 1;
+    }
+    [self sendSyntheticKey:@" " keyCode:49 modifiers:0 window:ctrl.window];
+    if (!ctrl.boardView.hasKeyboardPickup || ctrl.boardView.pickupCardIndex != topCidx) {
+        fprintf(stderr, "FAIL [treize-kbd]: Space pickup failed\n");
+        return 1;
+    }
+    /* Slot 2 in Treize is BS_EXPAND_RIGHT, so Left x2 reaches wrong card (sel_card_index - 2) -> Space must REFUSE! */
+    NSString *leftKey = [NSString stringWithFormat:@"%C", (unichar)NSLeftArrowFunctionKey];
+    NSString *rightKey = [NSString stringWithFormat:@"%C", (unichar)NSRightArrowFunctionKey];
+    [self sendSyntheticKey:leftKey keyCode:123 modifiers:0 window:ctrl.window];
+    [self sendSyntheticKey:leftKey keyCode:123 modifiers:0 window:ctrl.window];
+    if (ctrl.boardView.focusedSlotID != 2 || ctrl.boardView.focusedCardIndex != topCidx - 2) {
+        fprintf(stderr, "FAIL [treize-kbd]: Left x2 did not reach card %d (got slot=%d cidx=%d)\n",
+                topCidx - 2, ctrl.boardView.focusedSlotID, ctrl.boardView.focusedCardIndex);
+        return 1;
+    }
+    [self sendSyntheticKey:@" " keyCode:49 modifiers:0 window:ctrl.window];
+    if (bs_engine_get_slot(trkEng, 2)->card_count != trkCountBefore || !ctrl.boardView.hasKeyboardPickup) {
+        fprintf(stderr, "FAIL [treize-kbd]: wrong-card drop in same pile was NOT refused\n");
+        return 1;
+    }
+    /* Move Right once onto sel_card_index - 1 -> Space must PAIR! */
+    [self sendSyntheticKey:rightKey keyCode:124 modifiers:0 window:ctrl.window];
+    if (ctrl.boardView.focusedSlotID != 2 || ctrl.boardView.focusedCardIndex != topCidx - 1) {
+        fprintf(stderr, "FAIL [treize-kbd]: Right did not reach card %d (got slot=%d cidx=%d)\n",
+                topCidx - 1, ctrl.boardView.focusedSlotID, ctrl.boardView.focusedCardIndex);
+        return 1;
+    }
+    [self sendSyntheticKey:@" " keyCode:49 modifiers:0 window:ctrl.window];
+    if (bs_engine_get_slot(trkEng, 2)->card_count != trkCountBefore - 2u || ctrl.boardView.hasKeyboardPickup) {
+        fprintf(stderr, "FAIL [treize-kbd]: valid same-pile pairing failed\n");
+        return 1;
+    }
+    printf("SMOKE OK: Keyboard Treize (wrong-card same-pile refusal + valid sel_card_index-1 pairing %zu -> %zu)\n",
+           trkCountBefore, trkCountBefore - 2u);
+
+    /* 8. Blocked keyboard gameplay during FreeCell delayed-call autoplay */
+    [ctrl loadGame:@"freecell" seed:fcSeed];
+    [ctrl.window makeFirstResponder:ctrl.boardView];
+    [self navigateViaArrowsToSlotID:0 controller:ctrl];
+    [ctrl boardViewDidMoveFromSlot:fcSrc toSlot:fcDst cardCount:1];
+    if (![ctrl isBoardInteractionBlocked]) {
+        fprintf(stderr, "FAIL [autoplay-kbd]: expected interaction blocked during delayed-call\n");
+        return 1;
+    }
+    NSUInteger scBlockedBefore = ctrl.boardView.singleClickDispatchCount;
+    NSUInteger dcBlockedBefore = ctrl.boardView.doubleClickDispatchCount;
+    int focusSlotBlockedBefore = ctrl.boardView.focusedSlotID;
+    [self sendSyntheticKey:[NSString stringWithFormat:@"%C", (unichar)NSRightArrowFunctionKey] keyCode:124 modifiers:0 window:ctrl.window];
+    [self sendSyntheticKey:@" " keyCode:49 modifiers:0 window:ctrl.window];
+    [self sendSyntheticKey:@"\r" keyCode:36 modifiers:0 window:ctrl.window];
+    [self sendSyntheticKey:@"\r" keyCode:36 modifiers:NSEventModifierFlagShift window:ctrl.window];
+    if (ctrl.boardView.singleClickDispatchCount != scBlockedBefore ||
+        ctrl.boardView.doubleClickDispatchCount != dcBlockedBefore ||
+        ctrl.boardView.hasKeyboardPickup ||
+        ctrl.boardView.focusedSlotID != focusSlotBlockedBefore) {
+        fprintf(stderr, "FAIL [autoplay-kbd]: keyboard gameplay was NOT blocked during autoplay\n");
+        return 1;
+    }
+    int blkTicks = 0;
+    while ([ctrl isBoardInteractionBlocked] && blkTicks < 40) {
+        [[NSRunLoop mainRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.07]];
+        blkTicks++;
+    }
+    printf("SMOKE OK: Keyboard actions blocked during FreeCell delayed-call autoplay\n");
+
+    /* 9. Deterministic Win + Stats Store + Injected Clock (Restart, Undo/Redo, Streak Break, Reset) */
+    uint64_t elimWinSeed = 0;
+    for (uint64_t s = 1; s <= 150 && elimWinSeed == 0; ++s) {
+        [ctrl loadGame:@"eliminator" seed:s];
+        const bs_engine_t *ee = [ctrl engineHandle];
+        for (int iter = 0; iter < 64; ++iter) {
+            if (bs_engine_get_state(ee) == BS_STATE_WON) {
+                elimWinSeed = s;
+                break;
+            }
+            bool moved = false;
+            /* Prefer non-empty foundations first so empty foundations stay in reserve. */
+            for (int pass = 0; pass < 2 && !moved; ++pass) {
+                for (int tab = 6; tab <= 9 && !moved; ++tab) {
+                    if (bs_engine_get_slot(ee, (size_t)tab)->card_count == 0) continue;
+                    for (int f = 0; f <= 5 && !moved; ++f) {
+                        bool isEmpty = (bs_engine_get_slot(ee, (size_t)f)->card_count == 0);
+                        if ((pass == 0 && isEmpty) || (pass == 1 && !isEmpty)) continue;
+                        bool okDrop = false;
+                        bs_engine_drop_valid((bs_engine_t *)ee, tab, f, 1, &okDrop);
+                        if (okDrop && bs_engine_move_cards((bs_engine_t *)ee, tab, f, 1) == BS_OK) {
+                            moved = true;
+                        }
+                    }
+                }
+            }
+            if (!moved) break;
+        }
+        if (bs_engine_get_state(ee) == BS_STATE_WON) {
+            elimWinSeed = s;
+        }
+    }
+    if (elimWinSeed == 0) {
+        fprintf(stderr, "FAIL [stats]: could not find winnable eliminator seed in 1..150\n");
+        return 1;
+    }
+
+    __block NSTimeInterval fakeClock = 1000.0;
+    ctrl.statsStore.clockProvider = ^NSTimeInterval {
+        return fakeClock;
+    };
+    [ctrl.statsStore resetAllStatsWithCurrentlyWon:NO];
+
+    /* Also attach sound spy and verify all 4 WAV buffers */
+    NSMutableArray<NSNumber *> *routedCues = [NSMutableArray array];
+    ctrl.soundEngine.enabled = YES;
+    ctrl.soundEngine.playbackSpy = ^(BSSoundCue cue, NSData * _Nonnull wavData) {
+        (void)wavData;
+        [routedCues addObject:@(cue)];
+    };
+    for (int c = BSSoundCueMove; c <= BSSoundCueWin; ++c) {
+        if (![self verifyWavData:[ctrl.soundEngine wavDataForCue:(BSSoundCue)c]
+                           label:[NSString stringWithFormat:@"cue-%d", c]]) {
+            return 1;
+        }
+    }
+
+    /* Verify BSSoundCueDeal via auld-lang-syne dealAction: */
+    [ctrl loadGame:@"auld-lang-syne" seed:1ULL];
+    [ctrl dealAction:nil];
+    if (routedCues.lastObject.integerValue != BSSoundCueDeal) {
+        fprintf(stderr, "FAIL [sound]: dealAction did not route BSSoundCueDeal\n");
+        return 1;
+    }
+
+    [ctrl loadGame:@"eliminator" seed:elimWinSeed];
+    uint64_t scoredDeal1 = ctrl.statsStore.scoredDealId;
+
+    /* Rejected move must NOT increment played, and MUST route BSSoundCueRejected */
+    if ([ctrl boardViewDidMoveFromSlot:6 toSlot:7 cardCount:1] != BS_REJECTED) {
+        fprintf(stderr, "FAIL [stats]: expected BS_REJECTED on tableau->tableau move in eliminator\n");
+        return 1;
+    }
+    BSGameStatsEntry *stEntry = [ctrl.statsStore entryForGame:@"eliminator"];
+    if ((stEntry && stEntry.played != 0) || routedCues.lastObject.integerValue != BSSoundCueRejected) {
+        fprintf(stderr, "FAIL [stats]: rejected move incremented played or missed sound cue\n");
+        return 1;
+    }
+
+    /* First accepted action at t=1000.0 -> played=1, BSSoundCueMove */
+    bool firstMoved = false;
+    for (int tab = 6; tab <= 9 && !firstMoved; ++tab) {
+        if ([ctrl boardViewQueryDropValidFromSlot:tab toSlot:0 cardCount:1]) {
+            if ([ctrl boardViewDidMoveFromSlot:tab toSlot:0 cardCount:1] == BS_OK) {
+                firstMoved = true;
+            }
+        }
+    }
+    stEntry = [ctrl.statsStore entryForGame:@"eliminator"];
+    if (!firstMoved || !stEntry || stEntry.played != 1 || stEntry.won != 0 ||
+        routedCues.lastObject.integerValue != BSSoundCueMove) {
+        fprintf(stderr, "FAIL [stats]: first accepted move did not record played=1 or sound cue\n");
+        return 1;
+    }
+
+    /* Advance clock to 1012.0 and Restart -> scoredDealId unchanged, played stays 1, monotonic elapsed=12 */
+    fakeClock = 1012.0;
+    [ctrl restartDeal:nil];
+    stEntry = [ctrl.statsStore entryForGame:@"eliminator"];
+    if (ctrl.statsStore.scoredDealId != scoredDeal1 ||
+        stEntry.played != 1 ||
+        [ctrl.statsStore currentElapsedSeconds] != 12) {
+        fprintf(stderr, "FAIL [stats]: Restart broke scoredDealId/played/monotonic clock (dealId=%llu vs %llu, played=%ld, elapsed=%ld)\n",
+                (unsigned long long)ctrl.statsStore.scoredDealId, (unsigned long long)scoredDeal1,
+                (long)stEntry.played, (long)[ctrl.statsStore currentElapsedSeconds]);
+        return 1;
+    }
+
+    /* Advance clock to 1025.0 and play through controller to BS_STATE_WON */
+    fakeClock = 1025.0;
+    const bs_engine_t *eEng = [ctrl engineHandle];
+    for (int iter = 0; iter < 64 && bs_engine_get_state(eEng) != BS_STATE_WON; ++iter) {
+        bool moved = false;
+        for (int pass = 0; pass < 2 && !moved; ++pass) {
+            for (int tab = 6; tab <= 9 && !moved; ++tab) {
+                if (bs_engine_get_slot(eEng, (size_t)tab)->card_count == 0) continue;
+                for (int f = 0; f <= 5 && !moved; ++f) {
+                    bool isEmpty = (bs_engine_get_slot(eEng, (size_t)f)->card_count == 0);
+                    if ((pass == 0 && isEmpty) || (pass == 1 && !isEmpty)) continue;
+                    if ([ctrl boardViewQueryDropValidFromSlot:tab toSlot:f cardCount:1]) {
+                        if ([ctrl boardViewDidMoveFromSlot:tab toSlot:f cardCount:1] == BS_OK) {
+                            moved = true;
+                        }
+                    }
+                }
+            }
+        }
+        if (!moved) break;
+    }
+    if (bs_engine_get_state(eEng) != BS_STATE_WON || ![ctrl isBannerVisible]) {
+        fprintf(stderr, "FAIL [stats]: deterministic win did not complete\n");
+        return 1;
+    }
+    stEntry = [ctrl.statsStore entryForGame:@"eliminator"];
+    if (stEntry.played != 1 || stEntry.won != 1 || stEntry.currentStreak != 1 || stEntry.bestStreak != 1 ||
+        stEntry.bestTimeSeconds != 25 || !stEntry.hasBestScore || stEntry.bestScore <= 0 ||
+        routedCues.lastObject.integerValue != BSSoundCueWin) {
+        fprintf(stderr, "FAIL [stats]: win metrics wrong (p=%ld w=%ld cs=%ld bs=%ld bt=%ld bsc=%ld cue=%ld)\n",
+                (long)stEntry.played, (long)stEntry.won, (long)stEntry.currentStreak,
+                (long)stEntry.bestStreak, (long)stEntry.bestTimeSeconds,
+                (long)stEntry.bestScore, (long)routedCues.lastObject.integerValue);
+        return 1;
+    }
+    NSString *bannerSub = [ctrl bannerSubtitleText];
+    if (![bannerSub containsString:@"00:25"] || ![bannerSub containsString:@"New Best Time!"] ||
+        ![bannerSub containsString:@"Score:"]) {
+        fprintf(stderr, "FAIL [stats]: win banner missing time/score/badge: '%s'\n", bannerSub.UTF8String);
+        return 1;
+    }
+
+    /* Undo + Redo after win at t=1099.0 must NOT double-count win or replay win chime */
+    fakeClock = 1099.0;
+    NSUInteger cuesBeforeUndoRedo = routedCues.count;
+    [ctrl undoAction:nil];
+    [ctrl redoAction:nil];
+    stEntry = [ctrl.statsStore entryForGame:@"eliminator"];
+    if (stEntry.played != 1 || stEntry.won != 1 || stEntry.currentStreak != 1 ||
+        stEntry.bestTimeSeconds != 25 || routedCues.count != cuesBeforeUndoRedo) {
+        fprintf(stderr, "FAIL [stats]: Undo+Redo after win mutated stats or replayed sound\n");
+        return 1;
+    }
+
+    /* New Deal -> make 1 accepted move -> Switch Game breaks outgoing streak ONLY */
+    [ctrl newDealWithSeed:elimWinSeed];
+    [ctrl boardViewDidMoveFromSlot:6 toSlot:0 cardCount:1];
+    [ctrl loadGame:@"klondike" seed:1ULL];
+    stEntry = [ctrl.statsStore entryForGame:@"eliminator"];
+    if (stEntry.played != 2 || stEntry.won != 1 || stEntry.currentStreak != 0 || stEntry.bestStreak != 1) {
+        fprintf(stderr, "FAIL [stats]: abandoning un-won deal did not break streak cleanly\n");
+        return 1;
+    }
+
+    /* Sound mute check */
+    NSUInteger cuesBeforeMute = routedCues.count;
+    [ctrl toggleSoundEffectsAction:nil];
+    [ctrl boardViewDidClickSlot:0];
+    if (routedCues.count != cuesBeforeMute || ctrl.soundEngine.actualPlaybackCount != 0) {
+        fprintf(stderr, "FAIL [sound]: muted sound still routed cues or played NSSound\n");
+        return 1;
+    }
+    [ctrl toggleSoundEffectsAction:nil];
+    ctrl.soundEngine.playbackSpy = nil;
+    printf("SMOKE OK: Deterministic win, stats lifecycle (Restart/Undo/Redo/Streak), banner, WAV & sound spy (0 actual playbacks)\n");
+
+    /* 10. Picker tabs & Favorites filtering + Stats window */
+    [ctrl.statsStore setFavorite:YES forGame:@"klondike"];
+    [ctrl.statsStore setFavorite:YES forGame:@"athena"];
+    BSGamePickerController *picker = [ctrl ensurePickerController];
+    [picker selectFilterTab:BSPickerTabAll];
+    NSArray<NSString *> *allIDs = [picker visibleRowGameIDs];
+    if ([NSSet setWithArray:allIDs].count != 91u) {
+        fprintf(stderr, "FAIL [picker]: All tab expected 91 unique games, got %lu\n",
+                (unsigned long)[NSSet setWithArray:allIDs].count);
+        return 1;
+    }
+    [picker selectFilterTab:BSPickerTabFlagships];
+    NSArray<NSString *> *flagIDs = [picker visibleRowGameIDs];
+    if (![flagIDs isEqualToArray:@[@"klondike", @"freecell", @"spider"]]) {
+        fprintf(stderr, "FAIL [picker]: Flagships tab rows wrong\n");
+        return 1;
+    }
+    [picker selectFilterTab:BSPickerTabFavorites];
+    NSArray<NSString *> *favIDs = [picker visibleRowGameIDs];
+    if (favIDs.count != 2 || ![favIDs containsObject:@"athena"] || ![favIDs containsObject:@"klondike"]) {
+        fprintf(stderr, "FAIL [picker]: Favorites tab rows wrong\n");
+        return 1;
+    }
+    [picker selectFilterTab:BSPickerTabRecent];
+    NSArray<NSString *> *recIDs = [picker visibleRowGameIDs];
+    if (recIDs.count == 0 || ![recIDs.firstObject isEqualToString:@"klondike"]) {
+        fprintf(stderr, "FAIL [picker]: Recent tab rows wrong\n");
+        return 1;
+    }
+    BSStatsWindowController *statsWin = [ctrl ensureStatsWindowController];
+    if (!statsWin.window) {
+        fprintf(stderr, "FAIL [stats-win]: window nil\n");
+        return 1;
+    }
+    printf("SMOKE OK: Picker tabs (All=91, Flagships=3, Favorites=2, Recent) & Stats panel\n");
+
+    /* 11. Active deck switching: neoclassical_4_color & minimum_dark screenshots */
+    if (![ctrl selectDeckByName:@"neoclassical_4_color"]) {
+        fprintf(stderr, "FAIL [deck]: failed loading neoclassical_4_color\n");
+        return 1;
+    }
+    [ctrl loadGame:@"klondike" seed:1ULL];
+    NSData *k4cPNG = [ctrl.boardView renderPNGSnapshotWithSize:NSMakeSize(1280, 800)];
+    if (![self verifyPNGNonBlank:k4cPNG label:@"klondike_4color"]) return 1;
+    [k4cPNG writeToFile:[outDir stringByAppendingPathComponent:@"klondike_4color.png"] atomically:YES];
+
+    if (![ctrl selectDeckByName:@"minimum_dark"]) {
+        fprintf(stderr, "FAIL [deck]: failed loading minimum_dark\n");
+        return 1;
+    }
+    [ctrl loadGame:@"freecell" seed:1ULL];
+    NSData *fcDarkPNG = [ctrl.boardView renderPNGSnapshotWithSize:NSMakeSize(1280, 800)];
+    if (![self verifyPNGNonBlank:fcDarkPNG label:@"freecell_dark"]) return 1;
+    [fcDarkPNG writeToFile:[outDir stringByAppendingPathComponent:@"freecell_dark.png"] atomically:YES];
+    printf("SMOKE OK: Decks neoclassical_4_color & minimum_dark rendered (klondike_4color.png, freecell_dark.png)\n");
+
+    NSUInteger writes = ctrl.statsStore.defaultsWriteCount;
+    NSUInteger plays = ctrl.soundEngine.actualPlaybackCount;
     [ctrl shutdownEngine];
+
+    NSDictionary *prefsAfter = [[NSUserDefaults standardUserDefaults]
+        persistentDomainForName:@"com.bettersolitaire.app"];
+    BOOL prefsMatch = ((prefsBefore == nil && prefsAfter == nil) ||
+                       (prefsBefore != nil && [prefsBefore isEqualToDictionary:prefsAfter]));
+    if (writes != 0 || plays != 0 || !prefsMatch) {
+        fprintf(stderr, "FAIL [isolation]: writes=%lu plays=%lu prefsMatch=%d\n",
+                (unsigned long)writes, (unsigned long)plays, prefsMatch);
+        return 1;
+    }
+    printf("SMOKE OK: Zero real NSUserDefaults writes and zero audio playback calls verified\n");
     printf("ALL SMOKE TESTS PASSED\n");
     return 0;
 }

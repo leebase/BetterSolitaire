@@ -33,6 +33,15 @@ typedef NS_ENUM(NSInteger, BSGestureState) {
 @property (nonatomic, assign, readwrite) NSUInteger singleClickDispatchCount;
 @property (nonatomic, assign, readwrite) NSUInteger doubleClickDispatchCount;
 
+@property (nonatomic, assign, readwrite) BOOL focusVisible;
+@property (nonatomic, assign, readwrite) int focusedSlotID;
+@property (nonatomic, assign, readwrite) int focusedCardIndex;
+@property (nonatomic, assign, readwrite) BOOL hasKeyboardPickup;
+@property (nonatomic, assign, readwrite) int pickupSlotID;
+@property (nonatomic, assign, readwrite) int pickupCardIndex;
+@property (nonatomic, assign, readwrite) size_t pickupDragCount;
+@property (nonatomic, assign) bs_card_t pickupCardValue;
+
 @end
 
 @implementation BSBoardView
@@ -49,7 +58,14 @@ typedef NS_ENUM(NSInteger, BSGestureState) {
         _highlightedDropSlotID = -1;
         _lastClickSlotID = -1;
         _lastClickCardIndex = -1;
+        _focusedSlotID = -1;
+        _focusedCardIndex = -1;
+        _pickupSlotID = -1;
+        _pickupCardIndex = -1;
         _draggedCardsData = [NSMutableData data];
+        [self setAccessibilityElement:YES];
+        [self setAccessibilityRole:NSAccessibilityGroupRole];
+        [self setAccessibilityLabel:@"Solitaire game board"];
     }
     return self;
 }
@@ -59,6 +75,10 @@ typedef NS_ENUM(NSInteger, BSGestureState) {
 }
 
 - (BOOL)isFlipped {
+    return YES;
+}
+
+- (BOOL)acceptsFirstResponder {
     return YES;
 }
 
@@ -94,10 +114,65 @@ typedef NS_ENUM(NSInteger, BSGestureState) {
     }
     CGFloat aspect = self.deckCache.cardAspect > 0.0 ? self.deckCache.cardAspect : (240.0 / 336.0);
     bs_layout_compute(&_layout, engine, (double)sz.width, (double)sz.height, (double)aspect, hiddenSlot, hiddenCount);
+    [self revalidateKeyboardFocusAndPickupWithEngine:engine];
+}
+
+- (void)revalidateKeyboardFocusAndPickupWithEngine:(const bs_engine_t *)engine {
+    if (self.focusVisible) {
+        int nsid = -1, ncidx = -1;
+        if (bs_layout_revalidate_focus(&_layout, self.focusedSlotID, self.focusedCardIndex, &nsid, &ncidx)) {
+            self.focusedSlotID = nsid;
+            self.focusedCardIndex = ncidx;
+        } else {
+            self.focusVisible = NO;
+            self.focusedSlotID = -1;
+            self.focusedCardIndex = -1;
+        }
+    }
+
+    if (self.hasKeyboardPickup) {
+        BOOL validPickup = NO;
+        const bs_layout_slot_t *ls = bs_layout_find_slot_by_id(&_layout, self.pickupSlotID);
+        if (ls && ls->visible && self.pickupCardIndex >= 0 && engine) {
+            const bs_slot_t *es = bs_engine_get_slot(engine, ls->slot_index);
+            if (es && (size_t)self.pickupCardIndex < es->card_count) {
+                size_t rem = es->card_count - (size_t)self.pickupCardIndex;
+                if (rem == self.pickupDragCount && es->cards[self.pickupCardIndex] == self.pickupCardValue) {
+                    validPickup = YES;
+                }
+            }
+        }
+        if (!validPickup) {
+            self.hasKeyboardPickup = NO;
+            self.pickupSlotID = -1;
+            self.pickupCardIndex = -1;
+            self.pickupDragCount = 0;
+            self.pickupCardValue = 0;
+        }
+    }
 }
 
 - (void)reloadLayoutAndDisplay {
     [self recomputeLayout];
+    [self setNeedsDisplay:YES];
+}
+
+- (void)clearKeyboardPickup {
+    if (!self.hasKeyboardPickup) {
+        return;
+    }
+    self.hasKeyboardPickup = NO;
+    self.pickupSlotID = -1;
+    self.pickupCardIndex = -1;
+    self.pickupDragCount = 0;
+    self.pickupCardValue = 0;
+    [self setNeedsDisplay:YES];
+}
+
+- (void)clearKeyboardFocus {
+    self.focusVisible = NO;
+    self.focusedSlotID = -1;
+    self.focusedCardIndex = -1;
     [self setNeedsDisplay:YES];
 }
 
@@ -109,6 +184,7 @@ typedef NS_ENUM(NSInteger, BSGestureState) {
     [self.draggedCardsData setLength:0];
     self.highlightedDropSlotID = -1;
     self.consumeNextMouseUp = NO;
+    [self clearKeyboardPickup];
     [self reloadLayoutAndDisplay];
 }
 
@@ -303,6 +379,67 @@ typedef NS_ENUM(NSInteger, BSGestureState) {
             [BSBoardView drawCardImage:img inRect:cr context:ctx lifted:YES];
         }
     }
+
+    /* Draw keyboard pickup highlight */
+    if (self.hasKeyboardPickup && self.pickupSlotID >= 0 && self.pickupCardIndex >= 0) {
+        const bs_layout_slot_t *pls = bs_layout_find_slot_by_id(&_layout, self.pickupSlotID);
+        if (pls && pls->visible && pls->visible_count > 0) {
+            CGRect pickupRect = CGRectNull;
+            for (size_t k = 0; k < pls->visible_count; ++k) {
+                if ((int)pls->cards[k].card_index >= self.pickupCardIndex) {
+                    CGRect cr = CGRectMake(pls->cards[k].rect.x, pls->cards[k].rect.y,
+                                           pls->cards[k].rect.w, pls->cards[k].rect.h);
+                    pickupRect = CGRectIsNull(pickupRect) ? cr : CGRectUnion(pickupRect, cr);
+                }
+            }
+            if (!CGRectIsNull(pickupRect)) {
+                CGRect hr = CGRectInset(pickupRect, -2.5, -2.5);
+                CGFloat radius = MAX(4.0, MIN(11.0, hr.size.width * 0.065));
+                CGPathRef hp = CGPathCreateWithRoundedRect(hr, radius, radius, NULL);
+                CGContextSaveGState(ctx);
+                CGContextAddPath(ctx, hp);
+                CGContextSetRGBFillColor(ctx, 1.0, 0.85, 0.25, 0.14);
+                CGContextFillPath(ctx);
+                CGContextAddPath(ctx, hp);
+                CGContextSetRGBStrokeColor(ctx, 1.0, 0.85, 0.20, 0.96);
+                CGContextSetLineWidth(ctx, 3.0);
+                CGContextStrokePath(ctx);
+                CGContextRestoreGState(ctx);
+                CGPathRelease(hp);
+            }
+        }
+    }
+
+    /* Draw keyboard focus ring */
+    if (self.focusVisible && self.focusedSlotID >= 0) {
+        const bs_layout_slot_t *fls = bs_layout_find_slot_by_id(&_layout, self.focusedSlotID);
+        if (fls && fls->visible) {
+            CGRect fr = CGRectMake(fls->slot_rect.x, fls->slot_rect.y, fls->slot_rect.w, fls->slot_rect.h);
+            if (self.focusedCardIndex >= 0) {
+                for (size_t k = 0; k < fls->visible_count; ++k) {
+                    if ((int)fls->cards[k].card_index == self.focusedCardIndex) {
+                        fr = CGRectMake(fls->cards[k].rect.x, fls->cards[k].rect.y,
+                                        fls->cards[k].rect.w, fls->cards[k].rect.h);
+                        break;
+                    }
+                }
+            }
+            CGRect outer = CGRectInset(fr, -3.0, -3.0);
+            CGFloat radius = MAX(4.5, MIN(12.0, outer.size.width * 0.068));
+            CGPathRef fp = CGPathCreateWithRoundedRect(outer, radius, radius, NULL);
+            CGContextSaveGState(ctx);
+            CGContextAddPath(ctx, fp);
+            CGContextSetRGBStrokeColor(ctx, 0.0, 0.0, 0.0, 0.55);
+            CGContextSetLineWidth(ctx, 4.5);
+            CGContextStrokePath(ctx);
+            CGContextAddPath(ctx, fp);
+            CGContextSetRGBStrokeColor(ctx, 0.30, 0.92, 1.0, 0.98);
+            CGContextSetLineWidth(ctx, 2.5);
+            CGContextStrokePath(ctx);
+            CGContextRestoreGState(ctx);
+            CGPathRelease(fp);
+        }
+    }
 }
 
 - (int)bestDropSlotForLeadRect:(bs_rect_t)leadRect dragCount:(size_t)dragCount {
@@ -328,6 +465,15 @@ typedef NS_ENUM(NSInteger, BSGestureState) {
 }
 
 - (void)mouseDown:(NSEvent *)event {
+    if (self.window && self.window.firstResponder != self) {
+        [self.window makeFirstResponder:self];
+    }
+    /* Mouse takeover clears keyboard pickup & hides keyboard focus ring. */
+    if (self.hasKeyboardPickup || self.focusVisible) {
+        [self clearKeyboardPickup];
+        [self clearKeyboardFocus];
+    }
+
     if ([self.delegate isBoardInteractionBlocked]) {
         self.gestureState = BSGestureIdle;
         self.consumeNextMouseUp = NO;
@@ -515,6 +661,177 @@ typedef NS_ENUM(NSInteger, BSGestureState) {
     } else {
         [self setNeedsDisplay:YES];
     }
+}
+
+#pragma mark - Keyboard Navigation & Actions
+
+- (BOOL)ensureInitialKeyboardFocus {
+    if (self.focusVisible && self.focusedSlotID >= 0) {
+        return YES;
+    }
+    [self recomputeLayout];
+    int sid = -1, cidx = -1;
+    if (bs_layout_revalidate_focus(&_layout, -1, -1, &sid, &cidx)) {
+        self.focusVisible = YES;
+        self.focusedSlotID = sid;
+        self.focusedCardIndex = cidx;
+        [self setNeedsDisplay:YES];
+        return YES;
+    }
+    return NO;
+}
+
+- (void)moveKeyboardFocus:(bs_nav_dir_t)dir {
+    [self recomputeLayout];
+    int nsid = -1, ncidx = -1;
+    int curSlot = self.focusVisible ? self.focusedSlotID : -1;
+    int curCard = self.focusVisible ? self.focusedCardIndex : -1;
+    if (bs_layout_nav_move(&_layout, curSlot, curCard, dir, &nsid, &ncidx)) {
+        self.focusVisible = YES;
+        self.focusedSlotID = nsid;
+        self.focusedCardIndex = ncidx;
+        [self setNeedsDisplay:YES];
+    }
+}
+
+- (void)performKeyboardSpacePickupOrDrop {
+    if (![self ensureInitialKeyboardFocus]) {
+        return;
+    }
+    [self recomputeLayout];
+
+    if (!self.hasKeyboardPickup) {
+        if (self.focusedCardIndex < 0) {
+            return;
+        }
+        const bs_layout_slot_t *ls = bs_layout_find_slot_by_id(&_layout, self.focusedSlotID);
+        const bs_engine_t *engine = [self.delegate engineForBoardView];
+        if (!ls || !ls->visible || !engine) {
+            return;
+        }
+        const bs_slot_t *es = bs_engine_get_slot(engine, ls->slot_index);
+        if (!es || (size_t)self.focusedCardIndex >= es->card_count) {
+            return;
+        }
+        size_t dragCount = es->card_count - (size_t)self.focusedCardIndex;
+        if ([self.delegate boardViewQueryDragValidForSlot:self.focusedSlotID cardCount:dragCount]) {
+            self.hasKeyboardPickup = YES;
+            self.pickupSlotID = self.focusedSlotID;
+            self.pickupCardIndex = self.focusedCardIndex;
+            self.pickupDragCount = dragCount;
+            self.pickupCardValue = es->cards[self.focusedCardIndex];
+            [self setNeedsDisplay:YES];
+        }
+        return;
+    }
+
+    int srcSlot = self.pickupSlotID;
+    int srcCardIdx = self.pickupCardIndex;
+    size_t dragCount = self.pickupDragCount;
+
+    if (self.focusedSlotID == srcSlot) {
+        if (self.focusedCardIndex == srcCardIdx) {
+            [self clearKeyboardPickup];
+            return;
+        }
+        if (self.focusedCardIndex == srcCardIdx - 1 && srcCardIdx > 0) {
+            [self clearKeyboardPickup];
+            (void)[self.delegate boardViewDidMoveFromSlot:srcSlot toSlot:srcSlot cardCount:dragCount];
+            return;
+        }
+        /* Same-slot drop on any card other than sel_card_index - 1 is refused. */
+        return;
+    }
+
+    int dstSlot = self.focusedSlotID;
+    [self clearKeyboardPickup];
+    (void)[self.delegate boardViewDidMoveFromSlot:srcSlot toSlot:dstSlot cardCount:dragCount];
+}
+
+- (BOOL)performKeyEquivalent:(NSEvent *)event {
+    if (event.type == NSEventTypeKeyDown &&
+        self.window &&
+        self.window.firstResponder == self &&
+        (event.modifierFlags & NSEventModifierFlagCommand) != 0) {
+        unichar ch = event.charactersIgnoringModifiers.length > 0
+            ? [event.charactersIgnoringModifiers characterAtIndex:0]
+            : 0;
+        if (event.keyCode == 36 || event.keyCode == 76 || ch == '\r' || ch == '\n' || ch == 0x0003) {
+            [self keyDown:event];
+            return YES;
+        }
+    }
+    return [super performKeyEquivalent:event];
+}
+
+- (void)keyDown:(NSEvent *)event {
+    NSString *chars = event.charactersIgnoringModifiers ?: @"";
+    unichar ch = chars.length > 0 ? [chars characterAtIndex:0] : 0;
+    NSEventModifierFlags mods = event.modifierFlags & NSEventModifierFlagDeviceIndependentFlagsMask;
+
+    /* Escape cancels active pickup/drag and clears focus ring even if blocked. */
+    if (event.keyCode == 53 || ch == 0x1B) {
+        [self cancelActiveGesture];
+        [self clearKeyboardFocus];
+        return;
+    }
+
+    /* Let Tab and unrelated Cmd/Ctrl/Option shortcuts pass cleanly through the responder chain. */
+    if (ch == '\t' || ch == NSBackTabCharacter ||
+        (mods & (NSEventModifierFlagControl | NSEventModifierFlagOption)) != 0) {
+        [super keyDown:event];
+        return;
+    }
+
+    BOOL isReturn = (event.keyCode == 36 || event.keyCode == 76 || ch == '\r' || ch == '\n' || ch == 0x0003);
+    if ((mods & NSEventModifierFlagCommand) != 0 && !isReturn) {
+        [super keyDown:event];
+        return;
+    }
+
+    if ([self.delegate isBoardInteractionBlocked]) {
+        return;
+    }
+
+    if (event.keyCode == 123 || ch == NSLeftArrowFunctionKey) {
+        [self moveKeyboardFocus:BS_NAV_LEFT];
+        return;
+    }
+    if (event.keyCode == 124 || ch == NSRightArrowFunctionKey) {
+        [self moveKeyboardFocus:BS_NAV_RIGHT];
+        return;
+    }
+    if (event.keyCode == 126 || ch == NSUpArrowFunctionKey) {
+        [self moveKeyboardFocus:BS_NAV_UP];
+        return;
+    }
+    if (event.keyCode == 125 || ch == NSDownArrowFunctionKey) {
+        [self moveKeyboardFocus:BS_NAV_DOWN];
+        return;
+    }
+
+    if (isReturn) {
+        if (![self ensureInitialKeyboardFocus]) {
+            return;
+        }
+        int targetSlot = self.focusedSlotID;
+        [self clearKeyboardPickup];
+        if ((mods & (NSEventModifierFlagShift | NSEventModifierFlagCommand)) != 0) {
+            self.doubleClickDispatchCount += 1;
+            [self.delegate boardViewDidDoubleClickSlot:targetSlot];
+        } else {
+            self.singleClickDispatchCount += 1;
+            [self.delegate boardViewDidClickSlot:targetSlot];
+        }
+        return;
+    }
+
+    if (event.keyCode == 49 || ch == ' ') {
+        [self performKeyboardSpacePickupOrDrop];
+        return;
+    }
+
+    [super keyDown:event];
 }
 
 + (nullable NSData *)pngDataFromBitmapRep:(NSBitmapImageRep *)rep {

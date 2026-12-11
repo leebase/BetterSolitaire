@@ -41,7 +41,15 @@
 }
 
 + (NSArray<NSString *> *)availableDeckNames {
-    return @[@"anglo_poker", @"simplistic", @"tango_nuevo", @"minimum"];
+    return @[
+        @"anglo_poker",
+        @"simplistic",
+        @"tango_nuevo",
+        @"minimum",
+        @"minimum_dark",
+        @"neoclassical",
+        @"neoclassical_4_color"
+    ];
 }
 
 + (NSString *)displayNameForDeck:(NSString *)deckName {
@@ -49,6 +57,9 @@
     if ([deckName isEqualToString:@"simplistic"]) return @"Simplistic";
     if ([deckName isEqualToString:@"tango_nuevo"]) return @"Tango Nuevo";
     if ([deckName isEqualToString:@"minimum"]) return @"Minimum";
+    if ([deckName isEqualToString:@"minimum_dark"]) return @"Minimum Dark";
+    if ([deckName isEqualToString:@"neoclassical"]) return @"Neoclassical";
+    if ([deckName isEqualToString:@"neoclassical_4_color"]) return @"Neoclassical (4-Color)";
     return deckName;
 }
 

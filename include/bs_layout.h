@@ -76,6 +76,13 @@ typedef struct {
     double center_dist_sq;
 } bs_drop_candidate_t;
 
+typedef enum {
+    BS_NAV_LEFT = 0,
+    BS_NAV_RIGHT = 1,
+    BS_NAV_UP = 2,
+    BS_NAV_DOWN = 3
+} bs_nav_dir_t;
+
 void bs_layout_init(bs_board_layout_t *layout);
 void bs_layout_free(bs_board_layout_t *layout);
 
@@ -95,6 +102,19 @@ size_t bs_layout_find_drop_candidates(const bs_board_layout_t *layout,
                                       size_t max_candidates);
 
 const bs_layout_slot_t *bs_layout_find_slot_by_id(const bs_board_layout_t *layout, int slot_id);
+
+bool bs_layout_revalidate_focus(const bs_board_layout_t *layout,
+                                int cur_slot_id,
+                                int cur_card_index,
+                                int *out_slot_id,
+                                int *out_card_index);
+
+bool bs_layout_nav_move(const bs_board_layout_t *layout,
+                        int cur_slot_id,
+                        int cur_card_index,
+                        bs_nav_dir_t dir,
+                        int *out_slot_id,
+                        int *out_card_index);
 
 #ifdef __cplusplus
 }

@@ -133,7 +133,14 @@ test-all: test-manifest test-invariants test-oracle test-gc-stress test-asan tes
 $(CATALOG_HDR): upstream/aisleriot/games/meson.build scripts/gen_catalog.py | $(BUILD_DIR)
 	$(PYTHON) scripts/gen_catalog.py --meson $< --header $@
 
-$(DECK_STAMP): scripts/build_decks.py upstream/aisleriot/cards/anglo_poker.svg upstream/aisleriot/cards/simplistic.svg upstream/aisleriot/cards/tango_nuevo.svg upstream/aisleriot/cards/minimum.svg | $(BUILD_DIR)
+$(DECK_STAMP): scripts/build_decks.py \
+	upstream/aisleriot/cards/anglo_poker.svg \
+	upstream/aisleriot/cards/simplistic.svg \
+	upstream/aisleriot/cards/tango_nuevo.svg \
+	upstream/aisleriot/cards/minimum.svg \
+	upstream/aisleriot/cards/minimum_dark.svg \
+	upstream/aisleriot/cards/neoclassical.svg \
+	upstream/aisleriot/cards/neoclassical_4_color.svg | $(BUILD_DIR)
 	$(PYTHON) scripts/build_decks.py --out-dir $(BUILD_DIR)/decks
 	@touch $@
 
@@ -166,8 +173,8 @@ $(APP_OBJ_DIR)/libbettersolitaire_app.a: $(BUILD_DIR)/bs_rng.o $(BUILD_DIR)/bs_e
 	$(AR) rcs $@ $^
 
 OBJC_FLAGS := -fobjc-arc -Wall -Wextra -Werror -O2 -Iinclude -I$(BUILD_DIR)
-MACOS_SRCS := src/macos/BSDeckCache.m src/macos/BSBoardView.m src/macos/BSGamePickerController.m src/macos/BSGameController.m src/macos/BSAppDelegate.m src/macos/main.m
-MACOS_HDRS := src/macos/BSDeckCache.h src/macos/BSBoardView.h src/macos/BSGamePickerController.h src/macos/BSGameController.h src/macos/BSAppDelegate.h
+MACOS_SRCS := src/macos/BSDeckCache.m src/macos/BSStatsStore.m src/macos/BSSoundEngine.m src/macos/BSBoardView.m src/macos/BSGamePickerController.m src/macos/BSStatsWindowController.m src/macos/BSGameController.m src/macos/BSAppDelegate.m src/macos/main.m
+MACOS_HDRS := src/macos/BSDeckCache.h src/macos/BSStatsStore.h src/macos/BSSoundEngine.h src/macos/BSBoardView.h src/macos/BSGamePickerController.h src/macos/BSStatsWindowController.h src/macos/BSGameController.h src/macos/BSAppDelegate.h
 
 $(APP_BIN): $(MACOS_SRCS) $(MACOS_HDRS) $(APP_OBJ_DIR)/libbettersolitaire_app.a $(CATALOG_HDR)
 	@mkdir -p $(dir $@)
@@ -179,7 +186,7 @@ app: $(APP_BIN) $(DECK_STAMP) $(ICON_FILE) scripts/gen_catalog.py
 	@cp $(ICON_FILE) $(APP_RES)/AppIcon.icns
 	@cp upstream/aisleriot/games/api.scm $(APP_RES)/games/
 	@for g in $$($(PYTHON) scripts/gen_catalog.py --list); do cp "upstream/aisleriot/games/$${g}.scm" "$(APP_RES)/games/"; done
-	@for d in anglo_poker simplistic tango_nuevo minimum; do \
+	@for d in anglo_poker simplistic tango_nuevo minimum minimum_dark neoclassical neoclassical_4_color; do \
 		mkdir -p "$(APP_RES)/decks/$${d}"; \
 		cp $(BUILD_DIR)/decks/$${d}/*.png "$(APP_RES)/decks/$${d}/"; \
 		rm -f "$(APP_RES)/decks/$${d}/contact_sheet.png"; \
@@ -190,12 +197,14 @@ app: $(APP_BIN) $(DECK_STAMP) $(ICON_FILE) scripts/gen_catalog.py
 	@cp upstream/aisleriot/COPYING.GPL3 $(APP_RES)/Licenses/COPYING.GPL3
 	@cp upstream/aisleriot/COPYING.LGPL3 $(APP_RES)/Licenses/COPYING.LGPL3
 	@cp upstream/aisleriot/COPYING.CC0 $(APP_RES)/Licenses/COPYING.CC0
+	@cp upstream/aisleriot/COPYING.CC-BY-4.0 $(APP_RES)/Licenses/COPYING.CC-BY-4.0
 	@cp upstream/aisleriot/COPYING.OFL1.1 $(APP_RES)/Licenses/COPYING.OFL1.1
 	@cp upstream/aisleriot/COPYING.README $(APP_RES)/Licenses/COPYING.README
 	@cp upstream/aisleriot/cards/README.anglo_poker $(APP_RES)/Licenses/README.anglo_poker
 	@cp upstream/aisleriot/cards/README.simplistic $(APP_RES)/Licenses/README.simplistic
 	@cp upstream/aisleriot/cards/README.tango_nuevo $(APP_RES)/Licenses/README.tango_nuevo
 	@cp upstream/aisleriot/cards/README.minimum $(APP_RES)/Licenses/README.minimum
+	@cp upstream/aisleriot/cards/README.neoclassical $(APP_RES)/Licenses/README.neoclassical
 	@cp third_party/s7/LICENSE $(APP_RES)/Licenses/s7-LICENSE
 	@printf '<?xml version="1.0" encoding="UTF-8"?>\n<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">\n<plist version="1.0">\n<dict>\n\t<key>CFBundleDevelopmentRegion</key>\n\t<string>en</string>\n\t<key>CFBundleExecutable</key>\n\t<string>BetterSolitaire</string>\n\t<key>CFBundleIconFile</key>\n\t<string>AppIcon</string>\n\t<key>CFBundleIdentifier</key>\n\t<string>com.bettersolitaire.app</string>\n\t<key>CFBundleInfoDictionaryVersion</key>\n\t<string>6.0</string>\n\t<key>CFBundleName</key>\n\t<string>BetterSolitaire</string>\n\t<key>CFBundlePackageType</key>\n\t<string>APPL</string>\n\t<key>CFBundleShortVersionString</key>\n\t<string>1.0</string>\n\t<key>CFBundleVersion</key>\n\t<string>1</string>\n\t<key>LSMinimumSystemVersion</key>\n\t<string>13.0</string>\n\t<key>NSHighResolutionCapable</key>\n\t<true/>\n</dict>\n</plist>\n' > $(APP_BUNDLE)/Contents/Info.plist
 	@codesign --force --sign - $(APP_BUNDLE) 2>/dev/null || true
@@ -212,11 +221,14 @@ test-app: app
 	@test -f $(APP_RES)/AppIcon.icns
 	@test -f $(APP_RES)/games/api.scm
 	@test $$(ls -1 $(APP_RES)/games/*.scm | wc -l) -eq 92
-	@for d in anglo_poker simplistic tango_nuevo minimum; do \
-		test $$(ls -1 $(APP_RES)/decks/$${d}/*.png | wc -l) -eq 55; \
-		test -f $(APP_RES)/decks/$${d}/deck.json; \
+	@for d in anglo_poker simplistic tango_nuevo minimum minimum_dark neoclassical neoclassical_4_color; do \
+		test $$(ls -1 $(APP_RES)/decks/$${d}/*.png | wc -l) -eq 55 || exit 1; \
+		test -f $(APP_RES)/decks/$${d}/deck.json || exit 1; \
 	done
-	@test $$(ls -1 $(APP_RES)/Licenses | wc -l) -eq 12
+	@test -f $(APP_RES)/Licenses/README.neoclassical
+	@test -f $(APP_RES)/Licenses/COPYING.CC-BY-4.0
+	@test -f $(APP_RES)/Licenses/README.minimum
+	@test $$(ls -1 $(APP_RES)/Licenses | wc -l) -eq 14
 	@echo "=== 3. Verifying isolated /tmp execution (--verify-bundle-game athena) ==="
 	@TMP_ISOLATED=$$(mktemp -d /tmp/bs_isolated.XXXXXX); \
 	cp -R $(APP_BUNDLE) "$$TMP_ISOLATED/BetterSolitaire.app"; \
@@ -229,6 +241,8 @@ test-app: app
 	@test -s $(BUILD_DIR)/smoke/freecell.png
 	@test -s $(BUILD_DIR)/smoke/spider.png
 	@test -s $(BUILD_DIR)/smoke/specials.png
+	@test -s $(BUILD_DIR)/smoke/klondike_4color.png
+	@test -s $(BUILD_DIR)/smoke/freecell_dark.png
 	@echo "ALL APP BUNDLE CHECKS PASSED"
 
 clean:

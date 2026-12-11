@@ -459,3 +459,211 @@ const bs_layout_slot_t *bs_layout_find_slot_by_id(const bs_board_layout_t *layou
     }
     return NULL;
 }
+
+static int layout_slot_top_card_index(const bs_layout_slot_t *ls) {
+    if (!ls || !ls->visible || ls->visible_count == 0 || !ls->cards) {
+        return -1;
+    }
+    return (int)ls->cards[ls->visible_count - 1u].card_index;
+}
+
+static bool layout_slot_find_visible_pos(const bs_layout_slot_t *ls, int card_index, size_t *out_pos) {
+    if (!ls || !ls->visible || card_index < 0 || !ls->cards) {
+        return false;
+    }
+    for (size_t k = 0; k < ls->visible_count; ++k) {
+        if ((int)ls->cards[k].card_index == card_index) {
+            if (out_pos) {
+                *out_pos = k;
+            }
+            return true;
+        }
+    }
+    return false;
+}
+
+static const bs_layout_slot_t *layout_first_visible_slot(const bs_board_layout_t *layout) {
+    if (!layout || !layout->slots) {
+        return NULL;
+    }
+    for (size_t i = 0; i < layout->slot_count; ++i) {
+        if (layout->slots[i].visible) {
+            return &layout->slots[i];
+        }
+    }
+    return NULL;
+}
+
+bool bs_layout_revalidate_focus(const bs_board_layout_t *layout,
+                                int cur_slot_id,
+                                int cur_card_index,
+                                int *out_slot_id,
+                                int *out_card_index) {
+    if (out_slot_id) *out_slot_id = -1;
+    if (out_card_index) *out_card_index = -1;
+    if (!layout || layout->slot_count == 0) {
+        return false;
+    }
+
+    const bs_layout_slot_t *ls = (cur_slot_id >= 0) ? bs_layout_find_slot_by_id(layout, cur_slot_id) : NULL;
+    if (!ls || !ls->visible) {
+        ls = layout_first_visible_slot(layout);
+        if (!ls) {
+            return false;
+        }
+        if (out_slot_id) *out_slot_id = ls->slot_id;
+        if (out_card_index) *out_card_index = layout_slot_top_card_index(ls);
+        return true;
+    }
+
+    if (out_slot_id) *out_slot_id = ls->slot_id;
+    if (ls->visible_count == 0) {
+        if (out_card_index) *out_card_index = -1;
+        return true;
+    }
+
+    if (layout_slot_find_visible_pos(ls, cur_card_index, NULL)) {
+        if (out_card_index) *out_card_index = cur_card_index;
+    } else {
+        if (out_card_index) *out_card_index = layout_slot_top_card_index(ls);
+    }
+    return true;
+}
+
+bool bs_layout_nav_move(const bs_board_layout_t *layout,
+                        int cur_slot_id,
+                        int cur_card_index,
+                        bs_nav_dir_t dir,
+                        int *out_slot_id,
+                        int *out_card_index) {
+    if (out_slot_id) *out_slot_id = -1;
+    if (out_card_index) *out_card_index = -1;
+    if (!layout || layout->slot_count == 0) {
+        return false;
+    }
+
+    const bs_layout_slot_t *ls = (cur_slot_id >= 0) ? bs_layout_find_slot_by_id(layout, cur_slot_id) : NULL;
+    if (!ls || !ls->visible) {
+        return bs_layout_revalidate_focus(layout, -1, -1, out_slot_id, out_card_index);
+    }
+
+    size_t cur_pos = 0;
+    int valid_card_idx = -1;
+    if (ls->visible_count > 0 && ls->cards) {
+        if (layout_slot_find_visible_pos(ls, cur_card_index, &cur_pos)) {
+            valid_card_idx = cur_card_index;
+        } else {
+            cur_pos = ls->visible_count - 1u;
+            valid_card_idx = (int)ls->cards[cur_pos].card_index;
+        }
+    }
+
+    if (ls->visible_count > 1u && ls->cards) {
+        bool is_down_exp = (ls->expansion_mode == BS_EXPAND_DOWN ||
+                            ls->expansion_mode == BS_EXPAND_PARTIAL_DOWN);
+        bool is_right_exp = (ls->expansion_mode == BS_EXPAND_RIGHT ||
+                             ls->expansion_mode == BS_EXPAND_PARTIAL_RIGHT);
+        if (is_down_exp) {
+            if (dir == BS_NAV_UP && cur_pos > 0u) {
+                if (out_slot_id) *out_slot_id = ls->slot_id;
+                if (out_card_index) *out_card_index = (int)ls->cards[cur_pos - 1u].card_index;
+                return true;
+            }
+            if (dir == BS_NAV_DOWN && (cur_pos + 1u) < ls->visible_count) {
+                if (out_slot_id) *out_slot_id = ls->slot_id;
+                if (out_card_index) *out_card_index = (int)ls->cards[cur_pos + 1u].card_index;
+                return true;
+            }
+        } else if (is_right_exp) {
+            if (dir == BS_NAV_LEFT && cur_pos > 0u) {
+                if (out_slot_id) *out_slot_id = ls->slot_id;
+                if (out_card_index) *out_card_index = (int)ls->cards[cur_pos - 1u].card_index;
+                return true;
+            }
+            if (dir == BS_NAV_RIGHT && (cur_pos + 1u) < ls->visible_count) {
+                if (out_slot_id) *out_slot_id = ls->slot_id;
+                if (out_card_index) *out_card_index = (int)ls->cards[cur_pos + 1u].card_index;
+                return true;
+            }
+        }
+    }
+
+    double cur_cx = ls->slot_rect.x + ls->slot_rect.w * 0.5;
+    double cur_cy = ls->slot_rect.y + ls->slot_rect.h * 0.5;
+    double tier_thresh = (dir == BS_NAV_LEFT || dir == BS_NAV_RIGHT)
+        ? (layout->card_h * 0.5)
+        : (layout->card_w * 0.5);
+    const double eps = 1.0;
+
+    const bs_layout_slot_t *best = NULL;
+    int best_tier = 2;
+    double best_score = 0.0;
+
+    for (size_t i = 0; i < layout->slot_count; ++i) {
+        const bs_layout_slot_t *cand = &layout->slots[i];
+        if (!cand->visible || cand->slot_id == ls->slot_id) {
+            continue;
+        }
+        double cand_cx = cand->slot_rect.x + cand->slot_rect.w * 0.5;
+        double cand_cy = cand->slot_rect.y + cand->slot_rect.h * 0.5;
+        double dx = cand_cx - cur_cx;
+        double dy = cand_cy - cur_cy;
+        double primary = 0.0;
+        double cross = 0.0;
+
+        switch (dir) {
+            case BS_NAV_LEFT:
+                if (dx >= -eps) continue;
+                primary = -dx;
+                cross = fabs(dy);
+                break;
+            case BS_NAV_RIGHT:
+                if (dx <= eps) continue;
+                primary = dx;
+                cross = fabs(dy);
+                break;
+            case BS_NAV_UP:
+                if (dy >= -eps) continue;
+                primary = -dy;
+                cross = fabs(dx);
+                break;
+            case BS_NAV_DOWN:
+                if (dy <= eps) continue;
+                primary = dy;
+                cross = fabs(dx);
+                break;
+            default:
+                continue;
+        }
+
+        int tier = (cross <= tier_thresh) ? 0 : 1;
+        double score = primary * primary + 2.0 * cross * cross;
+        bool take = false;
+        if (!best) {
+            take = true;
+        } else if (tier < best_tier) {
+            take = true;
+        } else if (tier == best_tier) {
+            if (score < best_score - 1e-6) {
+                take = true;
+            } else if (fabs(score - best_score) <= 1e-6 && cand->slot_id < best->slot_id) {
+                take = true;
+            }
+        }
+        if (take) {
+            best = cand;
+            best_tier = tier;
+            best_score = score;
+        }
+    }
+
+    if (best) {
+        if (out_slot_id) *out_slot_id = best->slot_id;
+        if (out_card_index) *out_card_index = layout_slot_top_card_index(best);
+        return true;
+    }
+
+    if (out_slot_id) *out_slot_id = ls->slot_id;
+    if (out_card_index) *out_card_index = valid_card_idx;
+    return true;
+}

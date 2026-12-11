@@ -39,9 +39,20 @@ BetterSolitaire separates the two cleanly:
 
 | Platform | Frontend | Runtime Dependencies | Build Output | Verification Status |
 |---|---|---|---|---|
-| **The Lunduke Computer Operating System / Devuan Linux (`x86_64`)** | Custom 90's beveled chrome + built-in 8×16 VGA font + pure-C PNG + SDL2 (`dlopen`) | `libc` (`<= GLIBC 2.31`), `libm`, `libdl`, `libpthread`, `libSDL2-2.0.so.0` (`>= 2.0.14`) | `build/BetterSolitaire-linux-x86_64.tar.gz` (502 files) or native `make linux-native` | Headless `SDL_INIT_EVENTS` + `dlopen` UI smoke, ASan/UBSan, ELF64 & reproducible tarball audits passing on macOS; **live `x86_64` Devuan/Lunduke OS desktop testing open** (see [PHASE4-REPORT.md](docs/PHASE4-REPORT.md)) |
+| **The Lunduke Computer Operating System / Devuan Linux (`x86_64`)** | Custom 90's beveled chrome + built-in 8×16 VGA font + pure-C PNG + SDL2 (`dlopen`) | `libc` (`<= GLIBC 2.31` cross-compile target; tested native GCC build `<= GLIBC 2.38` on `glibc 2.41`), `libm`, `libdl`, `libpthread`, `libSDL2-2.0.so.0` (`>= 2.0.14`) | `build/BetterSolitaire-linux-x86_64.tar.gz` (502 files) or native `make linux-native` | **Live `x86_64` desktop verified & independently accepted on LCOS 1.0.2** (Devuan Excalibur, XLibre + XFCE 4.20, `libSDL2-2.0.so.0` `2.32.4`, `glibc` `2.41`) using a native GCC `x86_64` Linux build, plus macOS `SDL_INIT_EVENTS` + `dlopen` UI smoke, ASan/UBSan, ELF64 & tarball audits; **Devuan Chimaera (`glibc 2.31` floor), Wayland & native `make linux-native` on Devuan remain open** (see [PHASE4-REPORT.md](docs/PHASE4-REPORT.md)) |
 | **macOS (`arm64`)** | Native AppKit + CoreGraphics | Apple system frameworks only | `build/BetterSolitaire.app` | Live AppKit smoke, isolated `/tmp` bundle, `otool -L`, ASan/UBSan & `leaks` (0 bytes) verified |
 | **Windows (`x86_64`)** | Native Win32 + GDI+ | Standard Windows system DLLs only | `build/BetterSolitaire-win64.zip` (501 files) | Shared C11 controller/fuzz core (normal + ASan/UBSan) & PE32+ GUI/import audit passing; **live Windows host testing open** (see [PHASE3-REPORT.md](docs/PHASE3-REPORT.md)) |
+
+### Live Lunduke OS 1.0.2 Desktop Verification Summary (2026-12-11 — Independently Accepted)
+
+Verified live in a KVM/QEMU virtual machine running **The Lunduke Computer Operating System 1.0.2** (Devuan Excalibur, kernel `7.2.15-lunduke`, XLibre + XFCE 4.20, `libSDL2-2.0.so.0` `2.32.4`, `glibc` `2.41`) with a native GCC `x86_64` Linux build (importing symbol versions up to `GLIBC_2.38`, compatible with LCOS 1.0.2's `glibc 2.41`):
+
+- **Desktop menu launch:** Installed `.desktop` entry and launched from `Software -> Games -> BetterSolitaire`.
+- **Interactive gameplay:** Verified live mouse drag and keyboard gameplay in Klondike and FreeCell.
+- **Game, deck, theme & Favorites switching:** Switched to `FreeCell` via `Select Game`, changed card deck to `Neoclassical (4-Color)`, changed felt theme to `95 Desktop Teal`, and toggled `★ Fav`.
+- **Atomic XDG INI persistence:** Verified `~/.config/bettersolitaire/BetterSolitaire.ini` (`last_game`, `active_deck`, `felt_theme=3`, `[Favorites]`, `[Recent]`, `[Stats.freecell]`) persisted across both application restart and a full OS reboot.
+- **Headless `--smoke-test`:** Verified `--smoke-test` from an independent working directory and from a non-ASCII install path confirming `/proc/self/exe` asset resolution.
+- **Open / unverified in this pass:** Devuan Chimaera (`glibc 2.31` floor), Wayland sessions, and native `make linux-native` source builds directly on Devuan.
 
 ---
 

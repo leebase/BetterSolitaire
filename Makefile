@@ -16,12 +16,19 @@ GUILE_LIBS := $(shell pkg-config --libs guile-3.0)
 
 SHIM_SRC := src/scheme/s7_guile_shim.scm
 SHIM_HDR := $(BUILD_DIR)/s7_guile_shim_embed.h
+CATALOG_HDR := $(BUILD_DIR)/bs_games_catalog.h
+APP_OBJ_DIR := $(BUILD_DIR)/app_obj
+APP_BUNDLE := $(BUILD_DIR)/BetterSolitaire.app
+APP_BIN := $(APP_BUNDLE)/Contents/MacOS/BetterSolitaire
+APP_RES := $(APP_BUNDLE)/Contents/Resources
+DECK_STAMP := $(BUILD_DIR)/decks/.stamp
+ICON_FILE := $(BUILD_DIR)/AppIcon.icns
 
-.PHONY: all clean test-invariants test-oracle test-asan test-leaks test-gc-stress test-win32-pe test-manifest test-all
+.PHONY: all clean decks test-layout app test-app test-invariants test-oracle test-asan test-leaks test-gc-stress test-win32-pe test-manifest test-all
 
 all: $(BUILD_DIR)/libbettersolitaire.a $(BUILD_DIR)/test_host_invariants $(BUILD_DIR)/bs_oracle_runner
 
-$(BUILD_DIR) $(WIN32_DIR) $(ASAN_DIR) $(LEAKS_DIR):
+$(BUILD_DIR) $(WIN32_DIR) $(ASAN_DIR) $(LEAKS_DIR) $(APP_OBJ_DIR):
 	@mkdir -p $@
 
 $(SHIM_HDR): $(SHIM_SRC) | $(BUILD_DIR)
@@ -122,6 +129,107 @@ test-win32-pe: $(WIN32_DIR)/bs_win32_consumer.exe
 	$(PYTHON) tests/check_win32_pe.py $(WIN32_DIR)/bs_win32_consumer.exe
 
 test-all: test-manifest test-invariants test-oracle test-gc-stress test-asan test-leaks test-win32-pe
+
+$(CATALOG_HDR): upstream/aisleriot/games/meson.build scripts/gen_catalog.py | $(BUILD_DIR)
+	$(PYTHON) scripts/gen_catalog.py --meson $< --header $@
+
+$(DECK_STAMP): scripts/build_decks.py upstream/aisleriot/cards/anglo_poker.svg upstream/aisleriot/cards/simplistic.svg upstream/aisleriot/cards/tango_nuevo.svg upstream/aisleriot/cards/minimum.svg | $(BUILD_DIR)
+	$(PYTHON) scripts/build_decks.py --out-dir $(BUILD_DIR)/decks
+	@touch $@
+
+$(ICON_FILE): $(DECK_STAMP) scripts/build_icon.py
+	$(PYTHON) scripts/build_icon.py --spade-ace $(BUILD_DIR)/decks/anglo_poker/spade_1.png --out-icns $@
+
+decks: $(DECK_STAMP) $(ICON_FILE)
+
+$(BUILD_DIR)/bs_catalog.o: src/ui_core/bs_catalog.c include/bs_catalog.h $(CATALOG_HDR) | $(BUILD_DIR)
+	$(CC) $(CFLAGS_PROJECT) -I$(BUILD_DIR) -c $< -o $@
+
+$(BUILD_DIR)/bs_layout.o: src/ui_core/bs_layout.c include/bs_layout.h include/bs_engine.h | $(BUILD_DIR)
+	$(CC) $(CFLAGS_PROJECT) -c $< -o $@
+
+$(BUILD_DIR)/test_layout: tests/test_layout.c $(BUILD_DIR)/bs_layout.o $(BUILD_DIR)/bs_catalog.o $(BUILD_DIR)/libbettersolitaire.a
+	$(CC) $(CFLAGS_PROJECT) -I$(BUILD_DIR) -DUPSTREAM_GAMES_DIR=\"$(CURDIR)/upstream/aisleriot/games\" tests/test_layout.c $(BUILD_DIR)/bs_layout.o $(BUILD_DIR)/bs_catalog.o $(BUILD_DIR)/libbettersolitaire.a -lm -o $@
+
+$(ASAN_DIR)/test_layout: tests/test_layout.c src/ui_core/bs_layout.c src/ui_core/bs_catalog.c src/engine/bs_rng.c src/engine/bs_engine.c src/engine/bs_backend_s7.c src/engine/bs_backend_guile.c $(ASAN_DIR)/s7.o $(SHIM_HDR) $(CATALOG_HDR) | $(ASAN_DIR)
+	$(CC) -std=c11 -Wall -Wextra -Werror $(ASAN_FLAGS) -Iinclude -Isrc/engine -Ithird_party/s7 -I$(BUILD_DIR) -DBS_ENABLE_GUILE=0 -DBS_HAVE_EMBEDDED_SHIM=1 -DBS_FORCE_EMBEDDED_SHIM=1 -DUPSTREAM_GAMES_DIR=\"$(CURDIR)/upstream/aisleriot/games\" tests/test_layout.c src/ui_core/bs_layout.c src/ui_core/bs_catalog.c src/engine/bs_rng.c src/engine/bs_engine.c src/engine/bs_backend_s7.c src/engine/bs_backend_guile.c $(ASAN_DIR)/s7.o -lm -o $@
+
+test-layout: $(BUILD_DIR)/test_layout $(ASAN_DIR)/test_layout
+	./$(BUILD_DIR)/test_layout
+	./$(ASAN_DIR)/test_layout
+
+# Self-contained app archive (s7-only, forced embedded shim, no checkout paths)
+$(APP_OBJ_DIR)/bs_backend_s7.o: src/engine/bs_backend_s7.c include/bs_engine.h src/engine/bs_engine_internal.h $(SHIM_HDR) third_party/s7/s7.h | $(APP_OBJ_DIR)
+	$(CC) $(CFLAGS_PROJECT) -Ithird_party/s7 -I$(BUILD_DIR) -DBS_HAVE_EMBEDDED_SHIM=1 -DBS_FORCE_EMBEDDED_SHIM=1 -c $< -o $@
+
+$(APP_OBJ_DIR)/libbettersolitaire_app.a: $(BUILD_DIR)/bs_rng.o $(BUILD_DIR)/bs_engine.o $(APP_OBJ_DIR)/bs_backend_s7.o $(BUILD_DIR)/bs_backend_guile_stub.o $(BUILD_DIR)/s7.o $(BUILD_DIR)/bs_layout.o $(BUILD_DIR)/bs_catalog.o | $(APP_OBJ_DIR)
+	$(AR) rcs $@ $^
+
+OBJC_FLAGS := -fobjc-arc -Wall -Wextra -Werror -O2 -Iinclude -I$(BUILD_DIR)
+MACOS_SRCS := src/macos/BSDeckCache.m src/macos/BSBoardView.m src/macos/BSGamePickerController.m src/macos/BSGameController.m src/macos/BSAppDelegate.m src/macos/main.m
+MACOS_HDRS := src/macos/BSDeckCache.h src/macos/BSBoardView.h src/macos/BSGamePickerController.h src/macos/BSGameController.h src/macos/BSAppDelegate.h
+
+$(APP_BIN): $(MACOS_SRCS) $(MACOS_HDRS) $(APP_OBJ_DIR)/libbettersolitaire_app.a $(CATALOG_HDR)
+	@mkdir -p $(dir $@)
+	$(CC) $(OBJC_FLAGS) $(MACOS_SRCS) $(APP_OBJ_DIR)/libbettersolitaire_app.a -framework Cocoa -framework CoreGraphics -framework QuartzCore -lm -o $@
+
+app: $(APP_BIN) $(DECK_STAMP) $(ICON_FILE) scripts/gen_catalog.py
+	@rm -rf $(APP_RES)
+	@mkdir -p $(APP_BUNDLE)/Contents/MacOS $(APP_RES)/games $(APP_RES)/decks $(APP_RES)/Licenses
+	@cp $(ICON_FILE) $(APP_RES)/AppIcon.icns
+	@cp upstream/aisleriot/games/api.scm $(APP_RES)/games/
+	@for g in $$($(PYTHON) scripts/gen_catalog.py --list); do cp "upstream/aisleriot/games/$${g}.scm" "$(APP_RES)/games/"; done
+	@for d in anglo_poker simplistic tango_nuevo minimum; do \
+		mkdir -p "$(APP_RES)/decks/$${d}"; \
+		cp $(BUILD_DIR)/decks/$${d}/*.png "$(APP_RES)/decks/$${d}/"; \
+		rm -f "$(APP_RES)/decks/$${d}/contact_sheet.png"; \
+		cp $(BUILD_DIR)/decks/$${d}/deck.json "$(APP_RES)/decks/$${d}/"; \
+	done
+	@cp LICENSE $(APP_RES)/Licenses/LICENSE
+	@cp upstream/aisleriot/AUTHORS $(APP_RES)/Licenses/AUTHORS
+	@cp upstream/aisleriot/COPYING.GPL3 $(APP_RES)/Licenses/COPYING.GPL3
+	@cp upstream/aisleriot/COPYING.LGPL3 $(APP_RES)/Licenses/COPYING.LGPL3
+	@cp upstream/aisleriot/COPYING.CC0 $(APP_RES)/Licenses/COPYING.CC0
+	@cp upstream/aisleriot/COPYING.OFL1.1 $(APP_RES)/Licenses/COPYING.OFL1.1
+	@cp upstream/aisleriot/COPYING.README $(APP_RES)/Licenses/COPYING.README
+	@cp upstream/aisleriot/cards/README.anglo_poker $(APP_RES)/Licenses/README.anglo_poker
+	@cp upstream/aisleriot/cards/README.simplistic $(APP_RES)/Licenses/README.simplistic
+	@cp upstream/aisleriot/cards/README.tango_nuevo $(APP_RES)/Licenses/README.tango_nuevo
+	@cp upstream/aisleriot/cards/README.minimum $(APP_RES)/Licenses/README.minimum
+	@cp third_party/s7/LICENSE $(APP_RES)/Licenses/s7-LICENSE
+	@printf '<?xml version="1.0" encoding="UTF-8"?>\n<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">\n<plist version="1.0">\n<dict>\n\t<key>CFBundleDevelopmentRegion</key>\n\t<string>en</string>\n\t<key>CFBundleExecutable</key>\n\t<string>BetterSolitaire</string>\n\t<key>CFBundleIconFile</key>\n\t<string>AppIcon</string>\n\t<key>CFBundleIdentifier</key>\n\t<string>com.bettersolitaire.app</string>\n\t<key>CFBundleInfoDictionaryVersion</key>\n\t<string>6.0</string>\n\t<key>CFBundleName</key>\n\t<string>BetterSolitaire</string>\n\t<key>CFBundlePackageType</key>\n\t<string>APPL</string>\n\t<key>CFBundleShortVersionString</key>\n\t<string>1.0</string>\n\t<key>CFBundleVersion</key>\n\t<string>1</string>\n\t<key>LSMinimumSystemVersion</key>\n\t<string>13.0</string>\n\t<key>NSHighResolutionCapable</key>\n\t<true/>\n</dict>\n</plist>\n' > $(APP_BUNDLE)/Contents/Info.plist
+	@codesign --force --sign - $(APP_BUNDLE) 2>/dev/null || true
+	@echo "APP BUNDLE OK: $(APP_BUNDLE)"
+
+test-app: app
+	@echo "=== 1. Checking otool -L for non-system dylibs ==="
+	@otool -L $(APP_BIN)
+	@if otool -L $(APP_BIN) | tail -n +2 | grep -vE '^\t(/System/Library/Frameworks/|/usr/lib/)'; then \
+		echo "FAIL: Found non-system dylib dependency!"; exit 1; \
+	fi
+	@echo "=== 2. Verifying bundle contents ==="
+	@test -f $(APP_BUNDLE)/Contents/Info.plist
+	@test -f $(APP_RES)/AppIcon.icns
+	@test -f $(APP_RES)/games/api.scm
+	@test $$(ls -1 $(APP_RES)/games/*.scm | wc -l) -eq 92
+	@for d in anglo_poker simplistic tango_nuevo minimum; do \
+		test $$(ls -1 $(APP_RES)/decks/$${d}/*.png | wc -l) -eq 55; \
+		test -f $(APP_RES)/decks/$${d}/deck.json; \
+	done
+	@test $$(ls -1 $(APP_RES)/Licenses | wc -l) -eq 12
+	@echo "=== 3. Verifying isolated /tmp execution (--verify-bundle-game athena) ==="
+	@TMP_ISOLATED=$$(mktemp -d /tmp/bs_isolated.XXXXXX); \
+	cp -R $(APP_BUNDLE) "$$TMP_ISOLATED/BetterSolitaire.app"; \
+	(cd /tmp && "$$TMP_ISOLATED/BetterSolitaire.app/Contents/MacOS/BetterSolitaire" --verify-bundle-game athena); \
+	RC=$$?; rm -rf "$$TMP_ISOLATED"; exit $$RC
+	@echo "=== 4. Running live AppKit smoke test ==="
+	@rm -rf $(BUILD_DIR)/smoke
+	./$(APP_BIN) --smoke-test $(CURDIR)/$(BUILD_DIR)/smoke
+	@test -s $(BUILD_DIR)/smoke/klondike.png
+	@test -s $(BUILD_DIR)/smoke/freecell.png
+	@test -s $(BUILD_DIR)/smoke/spider.png
+	@test -s $(BUILD_DIR)/smoke/specials.png
+	@echo "ALL APP BUNDLE CHECKS PASSED"
 
 clean:
 	rm -rf $(BUILD_DIR)

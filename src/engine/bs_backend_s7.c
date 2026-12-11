@@ -1258,6 +1258,15 @@ static const bs_backend_vtable_t k_s7_vtable = {
 };
 
 static char *load_shim_source(const char *games_dir, size_t *out_len) {
+#if defined(BS_FORCE_EMBEDDED_SHIM) && BS_FORCE_EMBEDDED_SHIM
+    (void)games_dir;
+#if defined(BS_HAVE_EMBEDDED_SHIM) && BS_HAVE_EMBEDDED_SHIM
+    *out_len = strlen(BS_EMBEDDED_SHIM_SRC);
+    return bs_strdup(BS_EMBEDDED_SHIM_SRC);
+#else
+#error "BS_FORCE_EMBEDDED_SHIM requires BS_HAVE_EMBEDDED_SHIM"
+#endif
+#else
     const char *candidates[4] = {
 #ifdef BS_SHIM_PATH
         BS_SHIM_PATH,
@@ -1292,6 +1301,7 @@ static char *load_shim_source(const char *games_dir, size_t *out_len) {
     return bs_strdup(BS_EMBEDDED_SHIM_SRC);
 #else
     return NULL;
+#endif
 #endif
 }
 

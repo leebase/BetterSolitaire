@@ -1,26 +1,26 @@
 # BetterSolitaire Project Roadmap
 
-**Primary Target:** Native macOS desktop application (Apple Silicon `arm64`).  
-**Secondary Target (Optional):** Native Windows (Win32) frontend if low incremental effort after Phase 1/2.  
+**Primary Target:** Native macOS desktop application (`BetterSolitaire.app`, Apple Silicon `arm64`).  
+**Secondary Target:** Native Windows desktop application (`BetterSolitaire.exe`, x86_64 PE32+ GUI, cross-compiled on macOS via `zig cc`).  
 **Core Principle:** Preserve upstream GNOME AisleRiot's 91 playable `.scm` solitaire games unmodified on top of a clean, portable headless C11 engine verified continuously against a permanent GNU Guile 3.0 regression oracle.
 
-## Phase 0 — Headless Engine, Guile Oracle & s7 Compatibility Gate *(Authorized Now)*
-- Vendored `s7` runtime + Guile compatibility shim (`src/scheme/s7_guile_shim.scm`).
-- UI-free C11 headless engine (`libbettersolitaire`) with shared deterministic PRNG.
+## Phase 0 — Headless Engine, Guile Oracle & s7 Compatibility Gate *(COMPLETED & ACCEPTED — `525636b`)*
+- Vendored `s7 11.9` (0BSD) + Guile compatibility shim (`src/scheme/s7_guile_shim.scm`).
+- UI-free C11 headless engine (`libbettersolitaire`) with shared deterministic SplitMix64 PRNG.
 - Permanent GNU Guile 3.0.12 regression oracle backend (`bs_backend_guile`).
-- Differential verification across all 91 playable games (deals, legal/illegal moves, scoring, hints, undo/redo, delayed calls, options, game completion, variants).
-- Compile-only `zig cc` cross-compile check for `x86_64-windows-gnu`.
-- **Gate:** Independent Opus 5.5 High review + verified compatibility report before any UI work begins.
+- Differential verification across all 91 playable games (`273/273` seeded sessions, `3,459` actions, `0` diffs), `14/14` independent host invariants, ASan/UBSan, `leaks` (0 bytes), GC stress, and `zig cc` Windows PE check.
 
-## Phase 1 — Native macOS App (AppKit) + Flagship Playability
-- Thin native macOS frontend (Swift/Objective-C + AppKit) calling `libbettersolitaire` directly.
-- Crisp vector SVG card rendering (curated GPL/LGPL/CC0 decks from `upstream/aisleriot/cards/`, cached at Retina/BackingScaleFactor resolution).
-- Responsive drag-and-drop, click-to-move/double-click auto-foundation, smooth card movement, undo/redo (`Cmd+Z`/`Cmd+Shift+Z`), hint (`Cmd+H`), new/restart/seed dialog, game options menu, score/timer/statusbar.
-- Full game picker for the verified catalog, with flagship UX polish verified on **Klondike**, **FreeCell**, and **Spider**.
+## Phase 1 — Native macOS App (AppKit) + Flagship Playability *(COMPLETED & ACCEPTED — `33b4d5b`)*
+- Thin native macOS frontend (Objective-C/AppKit + CoreGraphics) linked against `libbettersolitaire_app.a` (`-DBS_FORCE_EMBEDDED_SHIM=1`, zero non-system dylibs).
+- Pure-C board layout & hit-testing (`bs_layout.c`) verified across all 91 games (including `fourteen` off-board deck, `klondike` draw-3, `ten-across` custom spacing, `golf` horizontal fan, `treize` same-pile pairing).
+- Uniform-viewport build-time Retina deck rasterizer (initial 4 decks) and standalone `BetterSolitaire.app` bundle verified from isolated `/tmp`.
 
-## Phase 2 — Full-Catalog UX Polish & Desktop Quality
-- Verify layout/scaling edge cases across all 91 playable games (wide boards, partial-expansion piles, right-expanded piles, custom `dx`/`dy`, multi-deck games).
-- Game statistics & win/loss persistence, favorites/recent games, card-deck theme switcher, keyboard navigation, and macOS `.app` bundle packaging with complete license/attribution bundle.
+## Phase 2 — Full-Catalog UX Polish & Desktop Quality *(COMPLETED & ACCEPTED — `fc94d2d`)*
+- Full keyboard navigation (`bs_layout_nav_move`, `Return`/`Space`/`Shift+Return`/`Esc`, Treize same-pile keyboard pairing, focus revalidation across resizes & mutations).
+- Rich per-game statistics (`BSStatsStore` with decoupled `scoredDealId`, streaks, best time, once-per-deal win freeze, Statistics panel `Cmd+I`) and Favorites / segmented 91-game Game Picker (`Cmd+G`).
+- Expanded card catalog to **7 uniform decks (385 PNGs)** adding `neoclassical`, `neoclassical_4_color` (4-color deck), and `minimum_dark` (dark mode), plus toggleable synthesized PCM WAV sound effects.
 
-## Phase 3 — Optional Win32 Frontend (Evaluate After Phase 1/2)
-- Only if desired and cost-effective: thin Win32 (GDI/Direct2D) frontend linked against the exact same `libbettersolitaire` (`s7` backend), cross-compiled on macOS via `zig cc -target x86_64-windows-gnu` and verified on Windows.
+## Phase 3 — Native Win32 Frontend (`BetterSolitaire.exe`) *(COMPLETED & ACCEPTED — `aa1e982`)*
+- Pure-C11 OS-independent controller/gesture/stats/INI core (`bs_controller_core.c`) verified natively on macOS (normal + ASan/UBSan, 200k INI fuzz + 18k gesture/key/timer fuzz).
+- Thin native Win32 + GDI+ C flat API shell (`src/win32/*`) cross-compiled on macOS via `zig cc -target x86_64-windows-gnu` (`Subsystem=2` Windows GUI, standard Windows system DLLs only, 0 delay-load imports, 0 leaked host paths).
+- Portable Windows package `build/win32-dist/BetterSolitaire/` and `build/BetterSolitaire-win64.zip` (501 verified files). *(Note: live interactive GUI execution on a Windows host remains an explicit environmental verification item in `docs/PHASE3-REPORT.md`.)*

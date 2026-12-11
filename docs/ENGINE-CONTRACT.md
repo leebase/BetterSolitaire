@@ -88,7 +88,9 @@ Bounded integer draw `bs_rng_int_range(bs_rng_t *rng, uint32_t bound)` returns a
   5. If `(features & BS_FEATURE_DEALABLE) != 0`, call `dealable` lambda and set `can_deal = scheme_is_truthy(retval)` (note: Wall returns a hint list from `dealable?`, which is truthy in Scheme!).
 - `bs_engine_restart_game(engine)`:
   - Requires `state >= BS_STATE_LOADED` and `has_saved_rng == true` (else `BS_ERR_STATE`).
-  - Restores `engine->rng = engine->saved_rng` (keeping `saved_rng` valid if restart succeeds) and executes the exact same deal sequence above (preserving any option changes applied via `bs_engine_change_options`, clearing `can_undo`/`can_redo` and `FUTURE`, and cancelling any pending delayed call).
+  - **Does NOT clear `has_saved_rng`** (the existing checkpoint must survive even if the restart fails due to `BS_ERR_SCHEME` or `BS_ERR_REDEAL_LIMIT`).
+  - Cancels and unroots any pending delayed call; resets `had_exception = false`, `can_undo = false`, `can_redo = false`, `can_deal = false`; clears Scheme `FUTURE` to `'()`; sets `state = BS_STATE_BEGIN`.
+  - Restores `engine->rng = engine->saved_rng` and executes the redeal loop (steps 4–5 of `new_game`, committing `engine->saved_rng = candidate_saved_rng` only if a deal succeeds, and preserving any option changes applied via `bs_engine_change_options`).
 
 ---
 
@@ -169,6 +171,24 @@ All gameplay actions (`move_cards`, `click`, `double_click`, `deal`) require `st
 ### 5.3 Complete Public C11 Declarations & Memory Ownership (`include/bs_engine.h`)
 All functions with output parameters initialize out-params to `NULL` / `0` / `false` on any non-`BS_OK` return (except `bs_engine_get_options` which returns `BS_OK` with `NULL, 0` when a game has no options).
 ```c
+typedef enum {
+    BS_BACKEND_S7 = 0,
+    BS_BACKEND_GUILE = 1
+} bs_backend_t;
+
+typedef enum {
+    BS_OPTION_CHECK = 0,
+    BS_OPTION_RADIO = 1
+} bs_option_type_t;
+
+typedef struct {
+    char            *display_name; /* heap-allocated UTF-8, freed by bs_options_free */
+    bs_option_type_t type;
+    uint32_t         bit;          /* 1u << idx (idx < 31) */
+    uint32_t         group_id;     /* 0 for CHECK; >= 1 for contiguous RADIO group */
+    bool             set;
+} bs_option_t;
+
 bs_engine_t *bs_engine_create(bs_backend_t backend, const char *games_dir, char *err_buf, size_t err_cap);
 void         bs_engine_destroy(bs_engine_t *engine);
 

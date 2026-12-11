@@ -746,6 +746,17 @@ static int test_ini_round_trips(const char *games_dir) {
     ASSERT_TRUE(st.best_time_s == -1);
     ASSERT_TRUE(!bs_ctrl_stats_for_game(b, "fake_game", &st));
 
+    /* BS_THEME_TEAL_95 (3) round-trip */
+    bs_ctrl_set_felt_theme(a, BS_THEME_TEAL_95);
+    ASSERT_TRUE(bs_ctrl_felt_theme(a) == BS_THEME_TEAL_95);
+    size_t teal_len = 0;
+    char *teal_ini = bs_ctrl_serialize_ini(a, &teal_len);
+    ASSERT_TRUE(teal_ini != NULL && teal_len > 0);
+    ASSERT_TRUE(strstr(teal_ini, "felt_theme=3\n") != NULL);
+    ASSERT_TRUE(bs_ctrl_parse_ini(b, teal_ini, teal_len));
+    ASSERT_TRUE(bs_ctrl_felt_theme(b) == BS_THEME_TEAL_95);
+    bs_free(teal_ini);
+
     bs_free(ini);
     bs_ctrl_destroy(a);
     bs_ctrl_destroy(b);

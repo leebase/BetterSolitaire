@@ -52,17 +52,19 @@ def pack_png_ico(images: list[tuple[int, bytes]]) -> bytes:
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--spade-ace", type=Path, default=Path("build/decks/anglo_poker/spade_1.png"))
-    ap.add_argument("--out-ico", type=Path, default=Path("build/BetterSolitaire.ico"))
+    ap.add_argument("--out-ico", type=Path, default=None)
+    ap.add_argument("--out-png-256", type=Path, default=None)
     args = ap.parse_args()
+    if args.out_ico is None and args.out_png_256 is None:
+        args.out_ico = Path("build/BetterSolitaire.ico")
 
     if not args.spade_ace.exists():
         raise FileNotFoundError(f"Missing {args.spade_ace}; run scripts/build_decks.py first")
 
     svg_text = build_svg(args.spade_ace.read_bytes())
-    sizes = [16, 32, 48, 256]
+    sizes = [16, 32, 48, 256] if args.out_ico is not None else [256]
     images: list[tuple[int, bytes]] = []
 
-    args.out_ico.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory() as td:
         tmp = Path(td)
         svg_path = tmp / "icon.svg"
@@ -72,11 +74,18 @@ def main() -> int:
             subprocess.check_call(
                 ["rsvg-convert", "-w", str(sz), "-h", str(sz), str(svg_path), "-o", str(out_png)]
             )
-            images.append((sz, out_png.read_bytes()))
+            data = out_png.read_bytes()
+            images.append((sz, data))
+            if sz == 256 and args.out_png_256 is not None:
+                args.out_png_256.parent.mkdir(parents=True, exist_ok=True)
+                args.out_png_256.write_bytes(data)
+                print(f"LINUX ICON OK: {args.out_png_256} ({len(data)} bytes)")
 
-    ico_bytes = pack_png_ico(images)
-    args.out_ico.write_bytes(ico_bytes)
-    print(f"WIN32 ICO OK: {args.out_ico} ({len(ico_bytes)} bytes, sizes={sizes})")
+    if args.out_ico is not None:
+        args.out_ico.parent.mkdir(parents=True, exist_ok=True)
+        ico_bytes = pack_png_ico(images)
+        args.out_ico.write_bytes(ico_bytes)
+        print(f"WIN32 ICO OK: {args.out_ico} ({len(ico_bytes)} bytes, sizes={sizes})")
     return 0
 
 

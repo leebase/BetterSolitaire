@@ -1421,7 +1421,7 @@ bs_felt_theme_t bs_ctrl_felt_theme(const bs_ctrl_t *ctrl) {
 
 void bs_ctrl_set_felt_theme(bs_ctrl_t *ctrl, bs_felt_theme_t theme) {
     if (!ctrl) return;
-    if (theme < BS_FELT_EMERALD || theme > BS_FELT_WARM_SLATE) {
+    if (theme < BS_FELT_EMERALD || theme > BS_THEME_TEAL_95) {
         theme = BS_FELT_EMERALD;
     }
     ctrl->felt_theme = theme;
@@ -1980,7 +1980,7 @@ bool bs_ctrl_parse_ini(bs_ctrl_t *ctrl, const char *utf8_text, size_t len) {
                 int64_t t = 0;
                 if (!parse_int64_strict(val, &t)) {
                     ok = false;
-                } else if (t >= BS_FELT_EMERALD && t <= BS_FELT_WARM_SLATE) {
+                } else if (t >= BS_FELT_EMERALD && t <= BS_THEME_TEAL_95) {
                     st.felt_theme = (bs_felt_theme_t)t;
                 } else {
                     st.felt_theme = BS_FELT_EMERALD;

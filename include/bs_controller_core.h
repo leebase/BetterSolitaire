@@ -15,7 +15,8 @@ extern "C" {
 typedef enum {
     BS_FELT_EMERALD = 0,
     BS_FELT_DEEP_NAVY = 1,
-    BS_FELT_WARM_SLATE = 2
+    BS_FELT_WARM_SLATE = 2,
+    BS_THEME_TEAL_95 = 3
 } bs_felt_theme_t;
 
 typedef enum {

@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Build-time uniform card deck rasterizer and validator for BetterSolitaire."""
+from __future__ import annotations
 
 import argparse
 import concurrent.futures

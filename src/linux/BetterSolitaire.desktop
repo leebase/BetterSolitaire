@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Version=1.0
+Name=BetterSolitaire
+GenericName=Solitaire Card Games
+Comment=91 Solitaire card games (90's-era Devuan / Lunduke OS Edition)
+Exec=BetterSolitaire
+Icon=BetterSolitaire
+Terminal=false
+Categories=Game;CardGame;
+StartupNotify=false

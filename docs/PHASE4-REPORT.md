@@ -1,0 +1,83 @@
+# Phase 4 Implementation Report — Devuan / Lunduke OS 90's-Era Linux Frontend (`BetterSolitaire` x86_64 ELF)
+
+**Branch:** `phase4/devuan-linux`  
+**Implementation:** Gemini 4 Hydrogen High  
+**Plan Reference:** `docs/PHASE4-PLAN.md` (incorporating all 6 Sol 6.2 High `APPROVED_WITH_AMENDMENTS` requirements)
+
+---
+
+## 1. Architecture & Implementation Summary
+
+### 1.1 Pure-C Non-Interlaced RGBA8 PNG Decoder & Encoder (`include/bs_png.h`, `src/ui_core/bs_png.c`, `tests/test_png.c`)
+- Pure C11 with zero external dependencies (`libpng` and `zlib` are NOT linked).
+- Scoped to non-interlaced 8-bit RGBA (`bit_depth == 8`, `color_type == 6`, `compression == 0`, `filter == 0`, `interlace == 0`), plus a pure-C stored-DEFLATE PNG writer (`bs_png_encode_rgba` / `bs_png_write_rgba`) used for `--smoke-test` screenshots.
+- Handles ancillary chunks (including `bKGD`, present in all 385 generated deck PNGs) and concatenates multiple consecutive `IDAT` chunks into a single zlib/DEFLATE stream while rejecting unknown critical chunks and non-consecutive `IDAT`s.
+- Caps dimensions (`1..4096`), compressed input (`64 MiB`), and exact expected inflated byte count (`(w * 4 + 1) * h`) using overflow-checked arithmetic; verifies PNG chunk CRC-32 and zlib Adler-32 checksums; safely rejects malformed headers, truncated streams, invalid Huffman trees, invalid distances, invalid code-length repeats, and unknown scanline filters.
+- `tests/test_png.c` (normal + ASan/UBSan) verifies all 3 DEFLATE block types (`0` stored, `1` fixed Huffman, `2` dynamic Huffman), all 5 PNG scanline filters (`0..4`), overlapping LZ77 back-references (`distance < length`), valid degenerate single-symbol Huffman trees, negative/security rejections, encoder round-trips, and bit-exact RGBA pixel equality across all **385 deck PNGs** (`7 decks × 55 cards`) against `scripts/build_decks.py`'s Python/`zlib` reference decoder.
+
+### 1.2 ABI-Pinned SDL 2.0.14 Dynamic Loader (`src/linux/bs_sdl2_loader.h`, `src/linux/bs_sdl2_loader.c`, `tests/test_sdl2_abi.c`)
+- Structs, constants, and function signatures derived strictly from SDL 2.0.14 (zero post-2.0.14 APIs such as `SDL_GetTicks64` or `SDL_RenderSetVSync`; uses `SDL_GetPerformanceCounter` / `SDL_GetPerformanceFrequency` and integer mouse-wheel fields).
+- Keeps SDL handles opaque (`bs_sdl_window_t *`, `bs_sdl_renderer_t *`, `bs_sdl_texture_t *`, `bs_sdl_surface_t *`) and uses `BS_SDL_PIXELFORMAT_RGBA32` (`0x16762004u`).
+- Compile-time `_Static_assert` checks enforce `sizeof(bs_sdl_event_t) == 56`, `_Alignof(bs_sdl_event_t) == 8`, and `sizeof(bs_sdl_audio_spec_t) == 32` (`callback` at offset `16`, `userdata` at offset `24`).
+- `tests/test_sdl2_abi.c` compiles against real Homebrew `<SDL2/SDL.h>` AND `bs_sdl2_loader.h`, asserting exact `sizeof`, `offsetof`, and constant parity for every field read by the frontend, verifying all 3 distinct loader error classes (`BS_SDL2_ERR_MISSING_LIB`, `BS_SDL2_ERR_OLD_VERSION`, `BS_SDL2_ERR_MISSING_SYMBOL`), and pushing/polling a synthetic event through `dlopen`ed `libSDL2-2.0.0.dylib`.
+- Dynamic mode (`BS_SDL2_DYNAMIC=1`) loads `libSDL2-2.0.so.0` on Linux (`RTLD_NOW | RTLD_LOCAL`), checks `SDL_GetVersion >= 2.0.14`, and provides actionable diagnostics for missing SDL2 (`sudo apt install libsdl2-2.0-0`), version `< 2.0.14`, or missing symbols. Direct-link mode (`BS_SDL2_DYNAMIC=0`) is also supported for `make linux-native`.
+
+### 1.3 Theme Extension & Python 3.9 Compatibility (`include/bs_controller_core.h`, `src/ui_core/bs_controller_core.c`, `tests/test_win32_core.c`, `scripts/build_decks.py`)
+- Appended `BS_THEME_TEAL_95 = 3` (`#008080` classic 1995 desktop teal) while preserving `0..2`, updated `bs_ctrl_set_felt_theme` and `bs_ctrl_parse_ini`, and added a `BS_THEME_TEAL_95` INI round-trip assertion in `tests/test_win32_core.c`.
+- Added `from __future__ import annotations` at line 3 of `scripts/build_decks.py` for Python 3.9 compatibility on Devuan Chimaera.
+
+### 1.4 Authentic 90's-Era Lunduke OS Chrome, Bitmap Font & Host Shell (`src/linux/bs_font8x16.h`, `src/linux/bs_retro_ui.h/.c`, `src/linux/bs_linux_main.c`)
+- **Built-in 8×16 IBM VGA bitmap font (`bs_font8x16.h`):** Printable ASCII `0x20..0x7E` plus club/diamond/heart/spade/star/checkmark/em-dash/refresh glyphs; zero external font files or libraries.
+- **90's Beveled 3D Chrome (`bs_retro_ui.c`):** Classic `#C0C0C0` 3D chrome with `#FFFFFF`/`#DFDFDF` highlights, `#808080`/`#404040` shadows, `#000080`→`#1084D0` active navy title/selection bars, embossed disabled states, `24px` Menu Bar (`Game`, dynamic `Options`, `View` with 7 decks + 4 themes + Sound Effects, `Help`), `34px` Toolbar (`New`, `Restart`, `Deal`, `Undo`, `Redo`, `Hint`, `Games...`, `Stats`, `Fav`), shared Board Area rect, `24px` recessed 4-pane Status Bar, and 90's in-window Modal Dialogs (`Select Game`, `New Seeded Deal`, `Statistics`, `Outcome`, `Confirm`, `About`, `Notice`).
+- **Strict Overlay Input Ownership & Autoplay:** Topmost overlay owns keyboard/mouse events; dismissing inputs never leak to the board; overlay entry or `SDL_WINDOWEVENT_FOCUS_LOST` calls `bs_ctrl_on_capture_lost()`; captured drags translate window coordinates into board-local coordinates even outside board bounds; modals support `Tab`/`Shift+Tab`, `SDL_TEXTINPUT` + Backspace, `Enter`, and `Esc`; autoplay runs strictly on the main thread via `SDL_GetPerformanceCounter` + `bs_ctrl_on_timer`; Win/Over prompts defer while another modal or menu is open.
+- **Host Shell (`bs_linux_main.c`):** Portable `/proc/self/exe` (Linux) / `_NSGetExecutablePath` (macOS) asset discovery, `--games-dir`/`--decks-dir`/`--config-dir`/`--smoke-test <out_dir>`, XDG Base Directory atomic INI persistence (honoring only absolute `$XDG_CONFIG_HOME`, fallback `$HOME/.config/bettersolitaire/BetterSolitaire.ini`, `0700` dir, `O_CREAT|O_EXCL|O_WRONLY` `0600` temp file, `EINTR`/short-write loop, `fsync(fd)` + `close(fd)`, `rename()`, `fsync(dir_fd)`), software renderer fallback, and synthesized 16-bit PCM SDL audio cues (graceful silent fallback if audio unavailable; disabled in `--smoke-test`).
+
+### 1.5 ELF64 Audit, 502-File Portable Tarball & Native Build (`tests/check_linux_elf.py`, `Makefile`, `src/linux/README-DEVUAN.txt`, `src/linux/BetterSolitaire.desktop`)
+- `Makefile` isolates `build/linux_x64/` (`zig cc -target x86_64-linux-gnu.2.31` with `-DBS_HAVE_EMBEDDED_SHIM=1 -DBS_FORCE_EMBEDDED_SHIM=1` and `-Wl,--strip-all`), `build/linux_mac/`, and `build/linux_native/` (`make linux-native`).
+- `tests/check_linux_elf.py` validates ELF64 `EM_X86_64`, `PT_INTERP`, `DT_NEEDED` allowlist, absence of `DT_RPATH`/`DT_RUNPATH`, `DT_VERNEED` (`<= GLIBC_2.31`, zero `PRIVATE`), and zero leaked host/checkout path strings.
+- Produces `build/linux-dist/BetterSolitaire/` and `build/BetterSolitaire-linux-x86_64.tar.gz` with **exact 502-file** parity and `0755` executable mode on `BetterSolitaire`.
+
+---
+
+## 2. Verification & Gate Results
+
+All gates executed from a clean build (`make clean && make test-all && make test-layout && make app && make test-app && make test-win32-core && make win32 && make test-win32 && make test-png && make test-linux-ui && make linux && make test-linux`) after the final edit, exiting `0` with `0` compiler warnings under `-std=c11 -Wall -Wextra -Werror` on both macOS `clang` and `zig cc -target x86_64-linux-gnu.2.31`:
+
+1. **`make test-all` (Phase 0 Regression Suite): PASS**
+   - `test-manifest`: `168 / 168` `OK` (`upstream/aisleriot/` completely unmodified)
+   - `test-invariants`: `14` checks run, `0` failed
+   - `test-oracle`: `273 / 273` seeded sessions passed (`273` explicit rejections), all `9` flagship behavioral fixture suites `PASSED`
+   - `test-gc-stress`: `91` sequential games + `200` `delayed-call` chain/cancel cycles `PASSED`
+   - `test-asan`: `7` host invariants (`0` failed), `91`-game `s7` smoke, and GC stress `PASSED` under ASan+UBSan
+   - `test-leaks`: `0` leaks for `0` total leaked bytes on both `test_host_invariants` and `bs_oracle_runner --s7-smoke`
+   - `test-win32-pe`: `build/win32/bs_win32_consumer.exe` PE import check `PASSED`
+2. **`make test-layout` (Phase 1/2 Layout + Navigation, Normal + ASan/UBSan): PASS**
+   - `91` games at `1280×800`, `800×560`, `800×460` (`fractional_slots=299, non_identity_ids=0`), `ten-across dy=0.25` & keyboard/revalidation tests `PASSED`
+3. **`make app && make test-app` (Phase 2 macOS Bundle): PASS**
+   - `otool -L`: Apple system frameworks and `/usr/lib/` only
+   - Isolated `/tmp` `--verify-bundle-game athena` (`slots=13, writes=0, audio=0`) and live AppKit `--smoke-test`: `ALL SMOKE TESTS PASSED`
+4. **`make test-win32-core && make win32 && make test-win32` (Phase 3 Core + Win32 PE32+): PASS**
+   - Normal + ASan/UBSan `test_win32_core` including new `BS_THEME_TEAL_95` (`felt_theme=3`) INI round-trip: `ALL WIN32 CORE TESTS PASSED`
+   - `tests/check_win32_pe.py --gui` + `501`-file dist & ZIP audit (`7330781` bytes): `PASSED`
+5. **`make test-png` (Pure-C PNG Decoder & Encoder, Normal + ASan/UBSan): PASS**
+   - All `5` PNG scanline filters (`0..4`), all `3` DEFLATE block types (`0/1/2`), `bKGD` + multi-`IDAT`, overlapping LZ77 back-references (`distance < length`), valid degenerate single-symbol Huffman tree, malformed/truncated/bad CRC/bad Adler-32/bad distance/bad code-length repeat rejections, multi-block encoder round-trip, and **385 / 385** deck PNGs matching Python/`zlib` RGBA bit-for-bit: `ALL PURE-C PNG TESTS PASSED`
+6. **`make test-linux-ui` (SDL 2.0.14 ABI Parity + `dlopen` 90's UI Smoke Tests, Normal + ASan/UBSan): PASS**
+   - `test_sdl2_abi`: exact `sizeof`, `offsetof`, and constant parity against `<SDL2/SDL.h>`, 3 loader error diagnostics, and synthetic event round-trip via `dlopen`ed `libSDL2-2.0.0.dylib`
+   - Normal + ASan/UBSan `--smoke-test` (`dlopen` SDL `2.32.10`, `writes=0`, `audio=0`): exercised menu/toolbar clicks, dropdown click isolation, out-of-board captured drag + `SDL_WINDOWEVENT_FOCUS_LOST`, `Select Game` modal (`Ctrl+G`, `Tab`/`Shift+Tab`, `SDL_TEXTINPUT`, `Backspace`, `Esc` isolation, `Enter` -> FreeCell), FreeCell autoplay via `SDL_GetPerformanceCounter` + `bs_ctrl_on_timer`, Treize same-pile pairing, `BS_THEME_TEAL_95` (`3`) + `neoclassical_4_color`, XDG relative-path rejection + atomic INI round-trip + read-only dir failed-save preservation, and visually verified all 4 screenshots (`klondike_90s.png`, `freecell_90s.png`, `picker_90s.png`, `klondike_teal_4color_90s.png`).
+7. **`make linux && make test-linux` (Cross-Compiled x86_64 ELF + 502-File Tarball Audit): PASS**
+   - `tests/check_linux_elf.py`: ELF64 `x86-64`, `PT_INTERP=/lib64/ld-linux-x86-64.so.2`, `DT_NEEDED` = `{libm.so.6, libpthread.so.0, libc.so.6, libdl.so.2}`, `0` `RPATH`/`RUNPATH`, max glibc version `<= 2.31` (`GLIBC_2.2.5 .. GLIBC_2.29`), `0` leaked host paths.
+   - `build/BetterSolitaire-linux-x86_64.tar.gz` (`7104651` bytes): exact `502`-file parity with `build/linux-dist/BetterSolitaire/` (`BetterSolitaire` mode `0755`, `BetterSolitaire.desktop`, `BetterSolitaire.png`, `README-DEVUAN.txt`, `92` `.scm` files, `385` PNGs + `7` `deck.json`, `14` `Licenses/` files).
+   - Also verified `make linux-native` (`BS_SDL2_DYNAMIC=0`) compiles cleanly with `0` warnings and passes `--smoke-test`.
+
+---
+
+## 3. Pending x86-64 Linux & Devuan / Lunduke OS Runtime Verification Checklist
+
+Because ARM64 macOS cannot natively execute `x86_64-linux-gnu` ELF binaries, the following checks remain to be run on a real `x86_64` Linux (glibc 2.31+, SDL 2.0.14+) and Devuan / Lunduke OS desktop host before declaring live Linux runtime verified:
+
+- [ ] **Headless `x86_64` Linux smoke check (glibc 2.31+ / SDL 2.0.14+):** Unpack `BetterSolitaire-linux-x86_64.tar.gz` on an `x86_64` Linux host (or container with `libsdl2-2.0-0`), run `./BetterSolitaire --smoke-test /tmp/bs_smoke` (verify `dlopen("libSDL2-2.0.so.0")` succeeds, all 4 PNG screenshots render, XDG atomic INI round-trip + failed-save preservation pass, and exit code is `0`).
+- [ ] **Loader diagnostic check on Linux:** Temporarily run with missing `libSDL2-2.0.so.0` (e.g. clean minimal container) to verify the `sudo apt install libsdl2-2.0-0` diagnostic prints cleanly to `stderr` with exit `1`.
+- [ ] **Independent CWD & non-ASCII path launch:** Extract `BetterSolitaire-linux-x86_64.tar.gz` into a path with spaces/Unicode and launch from `/tmp` via full path to confirm `/proc/self/exe` resolves `games/`, `decks/`, and `BetterSolitaire.png`.
+- [ ] **Live Devuan / Lunduke OS X11 / Wayland desktop interaction:** Verify window resize (`>= 800×560`), menu dropdowns & submenus, `Select Game` search/tabs/scrolling, `New Seeded Deal`, `Statistics` + resets, captured card drags across window borders + `Alt+Tab` focus loss cancellation, FreeCell chained autoplay, `95 Desktop Teal` theme + deck switching, PCM audio cues (and silent fallback when audio daemon is absent), and `.desktop` launcher integration.
+- [ ] **Native source build on Devuan (`make linux-native`):** On Devuan Chimaera/Daedalus/Excalibur with `build-essential libsdl2-dev`, run `make linux-native` and confirm clean build and launch, plus `python3 scripts/build_decks.py` check on Python 3.9 (Chimaera) if `librsvg2-bin` is installed.
+- [ ] **XDG INI persistence across restarts:** Verify `${XDG_CONFIG_HOME:-$HOME/.config}/bettersolitaire/BetterSolitaire.ini` persists game, deck, `felt_theme=3`, favorites, recents, and stats cleanly across app restarts.

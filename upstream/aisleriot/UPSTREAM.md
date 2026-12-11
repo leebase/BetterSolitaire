@@ -6,7 +6,7 @@
 - **Commit Subject:** `Update Slovenian translation`
 - **Imported On:** `2026-12-10`
 - **Imported Subtrees (verbatim, unmodified):**
-  - `games/*.scm` (94 files: 92 solitaire games + `api.scm` + `card-monkey.scm`)
+  - `games/*.scm` (94 files: 91 playable solitaire games per `games/meson.build` + `api.scm` + `card-monkey.scm` + `template.scm`)
   - `cards/*.svg` (31 SVG files) and `cards/README*`
   - `COPYING*` and `AUTHORS`
 

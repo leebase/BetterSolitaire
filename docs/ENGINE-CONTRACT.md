@@ -8,7 +8,7 @@ The core library `libbettersolitaire` is a **pure C11 headless solitaire engine*
 
 Two interchangeable Scheme runtime backends implement the exact same C ABI:
 1. **`bs_backend_s7`** — Portable single-file `s7` Scheme backend + Guile compatibility shim (target shipping backend).
-2. **`bs_backend_guile`** — GNU Guile 3.0 backend (permanent macOS regression oracle).
+2. **`bs_backend_guile`** — GNU Guile 3.0 backend (permanent macOS regression oracle). **Critical Guile 3.0 note:** Upstream `games/meson.build` disables `letrectify` (`-Ono-letrectify`) on Guile >= 3.0 because `api.scm`'s `save-variables`/`restore-variables` uses `eval` on top-level bindings; the Guile oracle must either disable auto-compilation (`GUILE_AUTO_COMPILE=0`) or compile with `-Ono-letrectify` so `undo`/`redo` mutations work identically to upstream.
 
 Both backends share the **exact same C deterministic PRNG, slot storage, card encoding, and state machine** so that identical `(game_id, seed, action_sequence)` inputs must yield identical observable engine states.
 

@@ -16,8 +16,8 @@ Per `upstream/aisleriot/COPYING.README`:
 | **GNU Guile 3.0** (Permanent Oracle) | Homebrew `guile` 3.0.12 | **LGPL-3.0-or-later** | Yes | Used as permanent macOS regression oracle (`libguile-3.0`); not shipped in standalone end-user bundles if s7 passes Phase 0. |
 
 ## 3. Upstream Scheme Game Scripts (`upstream/aisleriot/games/*.scm`)
-- **Total files:** 94 (92 playable solitaire games + `api.scm` + `card-monkey.scm`, 24,503 total lines).
-- **93 files** (`api.scm` + all 92 games): Explicit `GPL-3.0-or-later` file header.
+- **Total files:** 94 (91 playable solitaire games per `games/meson.build` + `api.scm` + `card-monkey.scm` + `template.scm`, 24,503 total lines).
+- **93 files** (`api.scm` + all 91 playable games + `template.scm`): Explicit `GPL-3.0-or-later` file header.
 - **1 file** (`card-monkey.scm`): No per-file license header; governed by upstream repo-level `COPYING.README` (`GPL-3.0-or-later`). Retained as upstream reference only (not shipped in app runtime).
 
 ## 4. Upstream SVG Card Decks (`upstream/aisleriot/cards/*.svg`)

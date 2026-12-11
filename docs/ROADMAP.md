@@ -2,13 +2,13 @@
 
 **Primary Target:** Native macOS desktop application (Apple Silicon `arm64`).  
 **Secondary Target (Optional):** Native Windows (Win32) frontend if low incremental effort after Phase 1/2.  
-**Core Principle:** Preserve upstream GNOME AisleRiot's 92 `.scm` solitaire games unmodified on top of a clean, portable headless C11 engine verified continuously against a permanent GNU Guile 3.0 regression oracle.
+**Core Principle:** Preserve upstream GNOME AisleRiot's 91 playable `.scm` solitaire games unmodified on top of a clean, portable headless C11 engine verified continuously against a permanent GNU Guile 3.0 regression oracle.
 
 ## Phase 0 — Headless Engine, Guile Oracle & s7 Compatibility Gate *(Authorized Now)*
 - Vendored `s7` runtime + Guile compatibility shim (`src/scheme/s7_guile_shim.scm`).
 - UI-free C11 headless engine (`libbettersolitaire`) with shared deterministic PRNG.
 - Permanent GNU Guile 3.0.12 regression oracle backend (`bs_backend_guile`).
-- Differential verification across all 92 games (deals, legal/illegal moves, scoring, hints, undo/redo, delayed calls, options, game completion, variants).
+- Differential verification across all 91 playable games (deals, legal/illegal moves, scoring, hints, undo/redo, delayed calls, options, game completion, variants).
 - Compile-only `zig cc` cross-compile check for `x86_64-windows-gnu`.
 - **Gate:** Independent Opus 5.5 High review + verified compatibility report before any UI work begins.
 
@@ -19,7 +19,7 @@
 - Full game picker for the verified catalog, with flagship UX polish verified on **Klondike**, **FreeCell**, and **Spider**.
 
 ## Phase 2 — Full-Catalog UX Polish & Desktop Quality
-- Verify layout/scaling edge cases across all 92 games (wide boards, partial-expansion piles, right-expanded piles, custom `dx`/`dy`, multi-deck games).
+- Verify layout/scaling edge cases across all 91 playable games (wide boards, partial-expansion piles, right-expanded piles, custom `dx`/`dy`, multi-deck games).
 - Game statistics & win/loss persistence, favorites/recent games, card-deck theme switcher, keyboard navigation, and macOS `.app` bundle packaging with complete license/attribution bundle.
 
 ## Phase 3 — Optional Win32 Frontend (Evaluate After Phase 1/2)

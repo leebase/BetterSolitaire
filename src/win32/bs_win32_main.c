@@ -50,7 +50,7 @@ enum {
     IDM_RECENT_BASE = 1100, /* up to 12 items */
     IDM_OPTION_BASE = 1200, /* up to 32 items */
     IDM_DECK_BASE = 1300,   /* up to 16 items */
-    IDM_THEME_BASE = 1400   /* 0..2 */
+    IDM_THEME_BASE = 1400   /* 0..3 */
 };
 
 #define IDC_STATUSBAR 1500
@@ -421,8 +421,9 @@ static void rebuild_dynamic_menus(bs_win32_app_t *app) {
 
     if (app->themes_menu) {
         bs_felt_theme_t th = bs_ctrl_felt_theme(app->ctrl);
-        CheckMenuRadioItem(app->themes_menu, IDM_THEME_BASE, IDM_THEME_BASE + 2,
-                           (UINT)(IDM_THEME_BASE + (int)th), MF_BYCOMMAND);
+        int th_idx = (th >= BS_FELT_EMERALD && th <= BS_THEME_TEAL_95) ? (int)th : 0;
+        CheckMenuRadioItem(app->themes_menu, IDM_THEME_BASE, IDM_THEME_BASE + 3,
+                           (UINT)(IDM_THEME_BASE + th_idx), MF_BYCOMMAND);
     }
 
     if (app->hmenu) {
@@ -562,6 +563,10 @@ static void draw_felt_background(GpGraphics *g, int w, int h, bs_felt_theme_t th
         case BS_FELT_WARM_SLATE:
             top_c = 0xFF2E3338u;
             bot_c = 0xFF1A1C21u;
+            break;
+        case BS_THEME_TEAL_95:
+            top_c = 0xFF008080u;
+            bot_c = 0xFF006666u;
             break;
         case BS_FELT_EMERALD:
         default:
@@ -826,6 +831,7 @@ static HMENU build_main_menu(bs_win32_app_t *app) {
     AppendMenuW(app->themes_menu, MF_STRING, IDM_THEME_BASE + 0, L"Emerald Felt");
     AppendMenuW(app->themes_menu, MF_STRING, IDM_THEME_BASE + 1, L"Deep Navy");
     AppendMenuW(app->themes_menu, MF_STRING, IDM_THEME_BASE + 2, L"Warm Slate");
+    AppendMenuW(app->themes_menu, MF_STRING, IDM_THEME_BASE + 3, L"95 Desktop Teal");
     AppendMenuW(view_menu, MF_POPUP, (UINT_PTR)app->themes_menu, L"&Table Felt");
     AppendMenuW(menubar, MF_POPUP, (UINT_PTR)view_menu, L"&View");
 
@@ -1038,7 +1044,7 @@ static void handle_command(bs_win32_app_t *app, UINT cmd_id) {
         return;
     }
 
-    if (cmd_id >= IDM_THEME_BASE && cmd_id <= IDM_THEME_BASE + 2u) {
+    if (cmd_id >= IDM_THEME_BASE && cmd_id <= IDM_THEME_BASE + 3u) {
         bs_felt_theme_t th = (bs_felt_theme_t)(cmd_id - IDM_THEME_BASE);
         bs_ctrl_set_felt_theme(app->ctrl, th);
         rebuild_dynamic_menus(app);

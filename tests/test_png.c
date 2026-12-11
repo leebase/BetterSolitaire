@@ -485,7 +485,148 @@ static int test_malformed_and_security_rejections(void) {
         free(p.buf);
     }
 
-    printf("PASS: Malformed / truncated / bad CRC / bad Adler-32 / bad distance / bad code-len repeats\n");
+    /* 8. Oversubscribed Huffman tree: (a) code-length tree, (b) litlen tree */
+    {
+        uint8_t cl_over[19] = {0};
+        cl_over[0] = 1u;
+        cl_over[1] = 1u;
+        cl_over[2] = 1u; /* 3 symbols of length 1 -> left = 2 - 3 = -1 */
+        bit_writer_t bw;
+        bw_init(&bw);
+        bw_write_bits(&bw, 0x78u, 8);
+        bw_write_bits(&bw, 0x01u, 8);
+        bw_write_bits(&bw, 1u, 1);
+        bw_write_bits(&bw, 2u, 2);
+        bw_write_bits(&bw, 0u, 5);
+        bw_write_bits(&bw, 0u, 5);
+        bw_write_bits(&bw, 15u, 4);
+        for (int i = 0; i < 19; ++i) bw_write_bits(&bw, cl_over[k_cl_order[i]], 3);
+        bw_flush_byte(&bw);
+        bv_be32(&bw.bv, 1u);
+
+        byte_vec_t p = {0};
+        png_begin(&p, 1u, 1u, 0u);
+        png_append_chunk(&p, "IDAT", bw.bv.buf, (uint32_t)bw.bv.len);
+        png_append_chunk(&p, "IEND", NULL, 0u);
+        memset(err, 0, sizeof(err));
+        ASSERT_TRUE(!bs_png_decode_rgba(p.buf, p.len, &img, err, sizeof(err)));
+        ASSERT_TRUE(strstr(err, "code-length Huffman tree") != NULL);
+        free(bw.bv.buf);
+        free(p.buf);
+    }
+    {
+        uint8_t cl_lens[19] = {0};
+        cl_lens[0] = 2u;  /* code 00 */
+        cl_lens[1] = 2u;  /* code 01 */
+        cl_lens[2] = 2u;  /* code 10 */
+        cl_lens[18] = 2u; /* code 11 */
+        bit_writer_t bw;
+        bw_init(&bw);
+        bw_write_bits(&bw, 0x78u, 8);
+        bw_write_bits(&bw, 0x01u, 8);
+        bw_write_bits(&bw, 1u, 1);
+        bw_write_bits(&bw, 2u, 2);
+        bw_write_bits(&bw, 0u, 5); /* HLIT=257 */
+        bw_write_bits(&bw, 0u, 5); /* HDIST=1 */
+        bw_write_bits(&bw, 15u, 4);
+        for (int i = 0; i < 19; ++i) bw_write_bits(&bw, cl_lens[k_cl_order[i]], 3);
+        /* LitLen: sym 0 len=1, sym 1 len=1, 254 zeros (138 + 116), sym 256 len=1 -> 3 syms of len 1 */
+        bw_write_huff_code(&bw, 1u, 2);
+        bw_write_huff_code(&bw, 1u, 2);
+        bw_write_huff_code(&bw, 3u, 2); bw_write_bits(&bw, 127u, 7); /* 138 zeros */
+        bw_write_huff_code(&bw, 3u, 2); bw_write_bits(&bw, 105u, 7); /* 116 zeros */
+        bw_write_huff_code(&bw, 1u, 2);
+        bw_write_huff_code(&bw, 1u, 2); /* dist 0 len=1 */
+        bw_flush_byte(&bw);
+        bv_be32(&bw.bv, 1u);
+
+        byte_vec_t p = {0};
+        png_begin(&p, 1u, 1u, 0u);
+        png_append_chunk(&p, "IDAT", bw.bv.buf, (uint32_t)bw.bv.len);
+        png_append_chunk(&p, "IEND", NULL, 0u);
+        memset(err, 0, sizeof(err));
+        ASSERT_TRUE(!bs_png_decode_rgba(p.buf, p.len, &img, err, sizeof(err)));
+        ASSERT_TRUE(strstr(err, "literal/length Huffman tree") != NULL);
+        free(bw.bv.buf);
+        free(p.buf);
+    }
+
+    /* 9. Incomplete Huffman tree (2 symbols of length 2 -> left = 4 - 2 = 2 > 0) */
+    {
+        uint8_t cl_lens[19] = {0};
+        cl_lens[0] = 2u;  /* code 00 */
+        cl_lens[1] = 2u;  /* code 01 */
+        cl_lens[2] = 2u;  /* code 10 */
+        cl_lens[18] = 2u; /* code 11 */
+        bit_writer_t bw;
+        bw_init(&bw);
+        bw_write_bits(&bw, 0x78u, 8);
+        bw_write_bits(&bw, 0x01u, 8);
+        bw_write_bits(&bw, 1u, 1);
+        bw_write_bits(&bw, 2u, 2);
+        bw_write_bits(&bw, 0u, 5); /* HLIT=257 */
+        bw_write_bits(&bw, 0u, 5); /* HDIST=1 */
+        bw_write_bits(&bw, 15u, 4);
+        for (int i = 0; i < 19; ++i) bw_write_bits(&bw, cl_lens[k_cl_order[i]], 3);
+        /* LitLen: sym 0 len=2, 255 zeros (138 + 117), sym 256 len=2 -> incomplete tree */
+        bw_write_huff_code(&bw, 2u, 2);
+        bw_write_huff_code(&bw, 3u, 2); bw_write_bits(&bw, 127u, 7); /* 138 zeros */
+        bw_write_huff_code(&bw, 3u, 2); bw_write_bits(&bw, 106u, 7); /* 117 zeros */
+        bw_write_huff_code(&bw, 2u, 2);
+        bw_write_huff_code(&bw, 1u, 2); /* dist 0 len=1 */
+        bw_flush_byte(&bw);
+        bv_be32(&bw.bv, 1u);
+
+        byte_vec_t p = {0};
+        png_begin(&p, 1u, 1u, 0u);
+        png_append_chunk(&p, "IDAT", bw.bv.buf, (uint32_t)bw.bv.len);
+        png_append_chunk(&p, "IEND", NULL, 0u);
+        memset(err, 0, sizeof(err));
+        ASSERT_TRUE(!bs_png_decode_rgba(p.buf, p.len, &img, err, sizeof(err)));
+        ASSERT_TRUE(strstr(err, "literal/length Huffman tree") != NULL);
+        free(bw.bv.buf);
+        free(p.buf);
+    }
+
+    /* 10. Non-consecutive IDAT chunks (intervening ancillary tEXt chunk) & unknown critical chunk */
+    {
+        const uint8_t raw5[5] = {0u, 10u, 20u, 30u, 40u};
+        byte_vec_t z = {0};
+        bv_push(&z, 0x78u);
+        bv_push(&z, 0x01u);
+        bv_push(&z, 0x01u);
+        bv_le16(&z, 5u);
+        bv_le16(&z, (uint16_t)(5u ^ 0xFFFFu));
+        bv_append(&z, raw5, 5u);
+        bv_be32(&z, bs_png_adler32(raw5, 5u));
+
+        size_t half = z.len / 2u;
+        byte_vec_t p_nonconsec = {0};
+        png_begin(&p_nonconsec, 1u, 1u, 0u);
+        png_append_chunk(&p_nonconsec, "IDAT", z.buf, (uint32_t)half);
+        const uint8_t txt[8] = {'K', 'e', 'y', '\0', 'V', 'a', 'l', '1'};
+        png_append_chunk(&p_nonconsec, "tEXt", txt, sizeof(txt));
+        png_append_chunk(&p_nonconsec, "IDAT", z.buf + half, (uint32_t)(z.len - half));
+        png_append_chunk(&p_nonconsec, "IEND", NULL, 0u);
+        memset(err, 0, sizeof(err));
+        ASSERT_TRUE(!bs_png_decode_rgba(p_nonconsec.buf, p_nonconsec.len, &img, err, sizeof(err)));
+        ASSERT_TRUE(strstr(err, "Non-consecutive IDAT") != NULL);
+        free(p_nonconsec.buf);
+
+        byte_vec_t p_crit = {0};
+        png_begin(&p_crit, 1u, 1u, 0u);
+        const uint8_t crit_payload[1] = {0x42u};
+        png_append_chunk(&p_crit, "CRIT", crit_payload, 1u);
+        png_append_chunk(&p_crit, "IDAT", z.buf, (uint32_t)z.len);
+        png_append_chunk(&p_crit, "IEND", NULL, 0u);
+        memset(err, 0, sizeof(err));
+        ASSERT_TRUE(!bs_png_decode_rgba(p_crit.buf, p_crit.len, &img, err, sizeof(err)));
+        ASSERT_TRUE(strstr(err, "Unsupported critical PNG chunk") != NULL);
+        free(p_crit.buf);
+        free(z.buf);
+    }
+
+    printf("PASS: Malformed / truncated / bad CRC / bad Adler-32 / Huffman / non-consec IDAT / critical chunk rejections\n");
     return 0;
 }
 

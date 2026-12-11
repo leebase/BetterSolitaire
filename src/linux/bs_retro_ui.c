@@ -217,7 +217,8 @@ static uint64_t now_ms(const bs_retro_ui_t *ui) {
     if (!ui || !ui->api || !ui->api->GetPerformanceCounter || !ui->api->GetPerformanceFrequency) return 0u;
     uint64_t freq = ui->api->GetPerformanceFrequency();
     if (freq == 0u) return 0u;
-    return (ui->api->GetPerformanceCounter() * 1000u) / freq;
+    uint64_t ticks = ui->api->GetPerformanceCounter();
+    return (ticks / freq) * 1000u + ((ticks % freq) * 1000u) / freq;
 }
 
 static bool pt_in_rect(int x, int y, bs_sdl_rect_t r) {
@@ -1058,6 +1059,7 @@ static void execute_command(bs_retro_ui_t *ui, int cmd_id) {
     if (cmd_id == CMD_TOGGLE_FAVORITE) {
         bs_ctrl_toggle_favorite(ui->ctrl, bs_ctrl_game_id(ui->ctrl));
         save_ini(ui);
+        bs_retro_ui_maybe_prompt_outcome(ui);
         return;
     }
     if (cmd_id == CMD_STATISTICS) { bs_retro_ui_open_statistics(ui); return; }
@@ -1085,6 +1087,7 @@ static void execute_command(bs_retro_ui_t *ui, int cmd_id) {
     }
     if (cmd_id == CMD_HINT) {
         (void)bs_ctrl_hint(ui->ctrl);
+        bs_retro_ui_maybe_prompt_outcome(ui);
         return;
     }
     if (cmd_id == CMD_EXIT) {
@@ -1096,6 +1099,7 @@ static void execute_command(bs_retro_ui_t *ui, int cmd_id) {
             bool cur = ui->cbs.get_sound_enabled(ui->cbs.ctx);
             ui->cbs.set_sound_enabled(ui->cbs.ctx, !cur);
         }
+        bs_retro_ui_maybe_prompt_outcome(ui);
         return;
     }
     if (cmd_id == CMD_ABOUT) {
@@ -1114,7 +1118,10 @@ static void execute_command(bs_retro_ui_t *ui, int cmd_id) {
     if (cmd_id >= CMD_OPTION_BASE && cmd_id < CMD_OPTION_BASE + 32) {
         int idx = cmd_id - CMD_OPTION_BASE;
         uint32_t bit = ui->option_bits[idx];
-        if (bs_ctrl_option_is_noop_radio(ui->ctrl, bit)) return;
+        if (bs_ctrl_option_is_noop_radio(ui->ctrl, bit)) {
+            bs_retro_ui_maybe_prompt_outcome(ui);
+            return;
+        }
         if (bs_ctrl_option_needs_confirm(ui->ctrl, bit)) {
             open_confirm_modal(ui, CONFIRM_OPTION_CHANGE, BS_MODAL_NONE, bit,
                                "Change Game Option",
@@ -1125,8 +1132,8 @@ static void execute_command(bs_retro_ui_t *ui, int cmd_id) {
             sync_board_view_size(ui);
             save_ini(ui);
             play_cue(ui, BS_SOUND_DEAL);
-            bs_retro_ui_maybe_prompt_outcome(ui);
         }
+        bs_retro_ui_maybe_prompt_outcome(ui);
         return;
     }
 
@@ -1137,6 +1144,7 @@ static void execute_command(bs_retro_ui_t *ui, int cmd_id) {
             bs_ctrl_set_active_deck(ui->ctrl, did);
             save_ini(ui);
         }
+        bs_retro_ui_maybe_prompt_outcome(ui);
         return;
     }
 
@@ -1144,6 +1152,7 @@ static void execute_command(bs_retro_ui_t *ui, int cmd_id) {
         bs_felt_theme_t th = (bs_felt_theme_t)(cmd_id - CMD_THEME_BASE);
         bs_ctrl_set_felt_theme(ui->ctrl, th);
         save_ini(ui);
+        bs_retro_ui_maybe_prompt_outcome(ui);
         return;
     }
 }
@@ -1681,6 +1690,7 @@ bool bs_retro_ui_handle_event(bs_retro_ui_t *ui, const bs_sdl_event_t *ev) {
             release_board_capture(ui);
             close_menus(ui);
             ui->pressed_tb_btn = -1;
+            bs_retro_ui_maybe_prompt_outcome(ui);
             return true;
         }
         if (ev->window.event == BS_SDL_WINDOWEVENT_EXPOSED) {
@@ -1765,6 +1775,7 @@ bool bs_retro_ui_handle_event(bs_retro_ui_t *ui, const bs_sdl_event_t *ev) {
                     int cmd = ui->sub_items[sh].cmd_id;
                     close_menus(ui);
                     execute_command(ui, cmd);
+                    bs_retro_ui_maybe_prompt_outcome(ui);
                 }
                 return true;
             }
@@ -1777,6 +1788,7 @@ bool bs_retro_ui_handle_event(bs_retro_ui_t *ui, const bs_sdl_event_t *ev) {
                         int cmd = ui->menu_items[mh].cmd_id;
                         close_menus(ui);
                         execute_command(ui, cmd);
+                        bs_retro_ui_maybe_prompt_outcome(ui);
                     }
                 }
                 return true;

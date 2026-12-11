@@ -140,7 +140,8 @@ _Static_assert(offsetof(bs_sdl_audio_spec_t, userdata) == 24, "SDL_AudioSpec.use
 enum {
     BS_SDL_INIT_TIMER = 0x00000001u,
     BS_SDL_INIT_AUDIO = 0x00000010u,
-    BS_SDL_INIT_VIDEO = 0x00000020u
+    BS_SDL_INIT_VIDEO = 0x00000020u,
+    BS_SDL_INIT_EVENTS = 0x00004000u
 };
 
 enum {
@@ -294,7 +295,7 @@ typedef struct {
     void (*StartTextInput)(void);
     void (*StopTextInput)(void);
     int (*CaptureMouse)(int enabled);
-    uint16_t (*GetModState)(void);
+    uint32_t (*GetModState)(void);
 
     uint64_t (*GetPerformanceCounter)(void);
     uint64_t (*GetPerformanceFrequency)(void);

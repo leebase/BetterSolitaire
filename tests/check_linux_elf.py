@@ -7,6 +7,7 @@ import os
 import re
 import struct
 import sys
+import tarfile
 
 ALLOWED_DT_NEEDED = {
     "libc.so.6",
@@ -172,6 +173,9 @@ def audit_elf(elf_path: str, checkout_dir: str) -> None:
         raise ValueError(f"{elf_path}: Empty DT_NEEDED")
 
     # Audit DT_VERNEED symbol versions
+    if "libc.so.6" in needed_libs and (dt_verneed_va is None or dt_verneednum == 0):
+        raise ValueError(f"{elf_path}: libc.so.6 is in DT_NEEDED but DT_VERNEED is absent or empty")
+
     glibc_versions: list[str] = []
     if dt_verneed_va is not None and dt_verneednum > 0:
         vn_off = vaddr_to_offset(dt_verneed_va, pt_loads)
@@ -204,6 +208,9 @@ def audit_elf(elf_path: str, checkout_dir: str) -> None:
                 break
             cur += vn_next
 
+    if "libc.so.6" in needed_libs and not glibc_versions:
+        raise ValueError(f"{elf_path}: libc.so.6 is in DT_NEEDED but DT_VERNEED contains zero GLIBC version entries")
+
     print(f"GLIBC versions referenced (max <= 2.31): {sorted(set(glibc_versions))}")
 
     leaks = scan_leaked_paths(data, checkout_dir)
@@ -213,12 +220,48 @@ def audit_elf(elf_path: str, checkout_dir: str) -> None:
     print("ELF64 AUDIT PASSED (x86_64, ld-linux-x86-64.so.2, allowlisted DT_NEEDED, 0 RPATH/RUNPATH, <= GLIBC_2.31, 0 host path leaks).")
 
 
+def audit_tarball(tar_path: str) -> None:
+    with open(tar_path, "rb") as f:
+        hdr = f.read(10)
+    if len(hdr) < 10 or hdr[:2] != b"\x1f\x8b":
+        raise ValueError(f"{tar_path}: Not a gzip file")
+    gz_mtime = struct.unpack_from("<I", hdr, 4)[0]
+    if gz_mtime != 0:
+        raise ValueError(f"{tar_path}: Non-zero gzip header mtime={gz_mtime} (expected 0 for deterministic builds)")
+
+    with tarfile.open(tar_path, "r:gz") as tf:
+        members = tf.getmembers()
+        if not members:
+            raise ValueError(f"{tar_path}: Empty tarball")
+        names = [m.name for m in members]
+        if names != sorted(names):
+            raise ValueError(f"{tar_path}: Tarball members are not in sorted deterministic order")
+        mtimes = set()
+        for m in members:
+            if m.uid != 0 or m.gid != 0 or m.uname != "" or m.gname != "":
+                raise ValueError(
+                    f"{tar_path}: Tarball member '{m.name}' leaks ownership "
+                    f"(uid={m.uid}, gid={m.gid}, uname={m.uname!r}, gname={m.gname!r}; expected 0/0/''/'')"
+                )
+            mtimes.add(m.mtime)
+        if len(mtimes) != 1 or next(iter(mtimes)) == 0:
+            raise ValueError(f"{tar_path}: Expected single fixed non-zero mtime across all members, got {sorted(mtimes)}")
+
+    print(
+        f"TARBALL AUDIT PASSED ({len(members)} members, uid=0/gid=0/uname=''/gname='', "
+        f"fixed mtime={next(iter(mtimes))}, gzip mtime=0, sorted order)."
+    )
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description="Audit cross-compiled x86_64 Linux ELF binary.")
     ap.add_argument("elf_path", help="Path to BetterSolitaire ELF executable")
     ap.add_argument("--checkout-dir", default=".", help="Checkout dir to verify absent from binary")
+    ap.add_argument("--tarball", default=None, help="Optional path to .tar.gz portable archive to audit")
     args = ap.parse_args()
     audit_elf(args.elf_path, args.checkout_dir)
+    if args.tarball:
+        audit_tarball(args.tarball)
     return 0
 
 

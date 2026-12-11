@@ -43,7 +43,7 @@ $(BUILD_DIR) $(WIN32_DIR) $(ASAN_DIR) $(LEAKS_DIR) $(APP_OBJ_DIR):
 	@mkdir -p $@
 
 $(SHIM_HDR): $(SHIM_SRC) | $(BUILD_DIR)
-	@$(PYTHON) -c 'import json,sys; data=open(sys.argv[1],"rb").read().decode("utf-8"); open(sys.argv[2],"w").write("static const char BS_EMBEDDED_SHIM_SRC[] = " + json.dumps(data) + ";\n")' $(SHIM_SRC) $@
+	@$(PYTHON) -B -c 'import json,sys; data=open(sys.argv[1],"rb").read().decode("utf-8"); open(sys.argv[2],"w").write("static const char BS_EMBEDDED_SHIM_SRC[] = " + json.dumps(data) + ";\n")' $(SHIM_SRC) $@
 
 $(BUILD_DIR)/s7.o: third_party/s7/s7.c third_party/s7/s7.h | $(BUILD_DIR)
 	$(CC) $(CFLAGS_S7_TU) -c $< -o $@
@@ -137,12 +137,12 @@ $(WIN32_DIR)/bs_win32_consumer.exe: tests/win32_pe_consumer.c $(WIN32_DIR)/libbe
 	$(WIN32_CC) $(CFLAGS_PROJECT) tests/win32_pe_consumer.c $(WIN32_DIR)/libbettersolitaire.a -lm -o $@
 
 test-win32-pe: $(WIN32_DIR)/bs_win32_consumer.exe
-	$(PYTHON) tests/check_win32_pe.py $(WIN32_DIR)/bs_win32_consumer.exe
+	$(PYTHON) -B tests/check_win32_pe.py $(WIN32_DIR)/bs_win32_consumer.exe
 
 test-all: test-manifest test-invariants test-oracle test-gc-stress test-asan test-leaks test-win32-pe
 
 $(CATALOG_HDR): upstream/aisleriot/games/meson.build scripts/gen_catalog.py | $(BUILD_DIR)
-	$(PYTHON) scripts/gen_catalog.py --meson $< --header $@
+	$(PYTHON) -B scripts/gen_catalog.py --meson $< --header $@
 
 $(DECK_STAMP): scripts/build_decks.py \
 	upstream/aisleriot/cards/anglo_poker.svg \
@@ -152,11 +152,11 @@ $(DECK_STAMP): scripts/build_decks.py \
 	upstream/aisleriot/cards/minimum_dark.svg \
 	upstream/aisleriot/cards/neoclassical.svg \
 	upstream/aisleriot/cards/neoclassical_4_color.svg | $(BUILD_DIR)
-	$(PYTHON) scripts/build_decks.py --out-dir $(BUILD_DIR)/decks
+	$(PYTHON) -B scripts/build_decks.py --out-dir $(BUILD_DIR)/decks
 	@touch $@
 
 $(ICON_FILE): $(DECK_STAMP) scripts/build_icon.py
-	$(PYTHON) scripts/build_icon.py --spade-ace $(BUILD_DIR)/decks/anglo_poker/spade_1.png --out-icns $@
+	$(PYTHON) -B scripts/build_icon.py --spade-ace $(BUILD_DIR)/decks/anglo_poker/spade_1.png --out-icns $@
 
 decks: $(DECK_STAMP) $(ICON_FILE)
 
@@ -196,7 +196,7 @@ app: $(APP_BIN) $(DECK_STAMP) $(ICON_FILE) scripts/gen_catalog.py
 	@mkdir -p $(APP_BUNDLE)/Contents/MacOS $(APP_RES)/games $(APP_RES)/decks $(APP_RES)/Licenses
 	@cp $(ICON_FILE) $(APP_RES)/AppIcon.icns
 	@cp upstream/aisleriot/games/api.scm $(APP_RES)/games/
-	@for g in $$($(PYTHON) scripts/gen_catalog.py --list); do cp "upstream/aisleriot/games/$${g}.scm" "$(APP_RES)/games/"; done
+	@for g in $$($(PYTHON) -B scripts/gen_catalog.py --list); do cp "upstream/aisleriot/games/$${g}.scm" "$(APP_RES)/games/"; done
 	@for d in anglo_poker simplistic tango_nuevo minimum minimum_dark neoclassical neoclassical_4_color; do \
 		mkdir -p "$(APP_RES)/decks/$${d}"; \
 		cp $(BUILD_DIR)/decks/$${d}/*.png "$(APP_RES)/decks/$${d}/"; \
@@ -292,7 +292,7 @@ $(WIN32_DIR)/BetterSolitaire.exe: $(WIN32_DIR)/bs_win32_main.o $(WIN32_DIR)/bs_w
 	$(WIN32_CC) $(CFLAGS_PROJECT) $^ -lgdi32 -luser32 -lcomctl32 -lgdiplus -lshell32 -lole32 -lm -Wl,--subsystem,windows -o $@
 
 $(WIN32_ICO): $(DECK_STAMP) scripts/build_win32_ico.py
-	$(PYTHON) scripts/build_win32_ico.py --spade-ace $(BUILD_DIR)/decks/anglo_poker/spade_1.png --out-ico $@
+	$(PYTHON) -B scripts/build_win32_ico.py --spade-ace $(BUILD_DIR)/decks/anglo_poker/spade_1.png --out-ico $@
 
 win32: $(WIN32_DIR)/BetterSolitaire.exe $(WIN32_ICO) $(DECK_STAMP) scripts/gen_catalog.py src/win32/README-WINDOWS.txt
 	@rm -rf $(WIN32_DIST) $(WIN32_ZIP)
@@ -301,7 +301,7 @@ win32: $(WIN32_DIR)/BetterSolitaire.exe $(WIN32_ICO) $(DECK_STAMP) scripts/gen_c
 	@cp $(WIN32_ICO) $(WIN32_DIST)/BetterSolitaire.ico
 	@cp src/win32/README-WINDOWS.txt $(WIN32_DIST)/README-WINDOWS.txt
 	@cp upstream/aisleriot/games/api.scm $(WIN32_DIST)/games/
-	@for g in $$($(PYTHON) scripts/gen_catalog.py --list); do cp "upstream/aisleriot/games/$${g}.scm" "$(WIN32_DIST)/games/"; done
+	@for g in $$($(PYTHON) -B scripts/gen_catalog.py --list); do cp "upstream/aisleriot/games/$${g}.scm" "$(WIN32_DIST)/games/"; done
 	@for d in anglo_poker simplistic tango_nuevo minimum minimum_dark neoclassical neoclassical_4_color; do \
 		mkdir -p "$(WIN32_DIST)/decks/$${d}"; \
 		cp $(BUILD_DIR)/decks/$${d}/*.png "$(WIN32_DIST)/decks/$${d}/"; \
@@ -322,13 +322,13 @@ win32: $(WIN32_DIR)/BetterSolitaire.exe $(WIN32_ICO) $(DECK_STAMP) scripts/gen_c
 	@cp upstream/aisleriot/cards/README.minimum $(WIN32_DIST)/Licenses/README.minimum
 	@cp upstream/aisleriot/cards/README.neoclassical $(WIN32_DIST)/Licenses/README.neoclassical
 	@cp third_party/s7/LICENSE $(WIN32_DIST)/Licenses/s7-LICENSE
-	@$(PYTHON) -c 'import pathlib, zipfile, sys; root=pathlib.Path(sys.argv[1]); zpath=pathlib.Path(sys.argv[2]); files=sorted(p for p in root.rglob("*") if p.is_file()); zf=zipfile.ZipFile(zpath,"w",compression=zipfile.ZIP_DEFLATED); [zf.write(p, (pathlib.Path("BetterSolitaire")/p.relative_to(root)).as_posix()) for p in files]; zf.close(); print(f"WIN32 DIST & ZIP OK: {zpath} ({len(files)} files, {zpath.stat().st_size} bytes)")' $(WIN32_DIST) $(WIN32_ZIP)
+	@$(PYTHON) -B -c 'import pathlib, zipfile, sys; root=pathlib.Path(sys.argv[1]); zpath=pathlib.Path(sys.argv[2]); files=sorted(p for p in root.rglob("*") if p.is_file()); zf=zipfile.ZipFile(zpath,"w",compression=zipfile.ZIP_DEFLATED); [zf.write(p, (pathlib.Path("BetterSolitaire")/p.relative_to(root)).as_posix()) for p in files]; zf.close(); print(f"WIN32 DIST & ZIP OK: {zpath} ({len(files)} files, {zpath.stat().st_size} bytes)")' $(WIN32_DIST) $(WIN32_ZIP)
 
 test-win32: win32
 	@echo "=== 1. PE32+ GUI / Imports / Delay-load / Path Leak Audit ==="
-	@$(PYTHON) tests/check_win32_pe.py --gui --checkout-dir $(CURDIR) $(WIN32_DIST)/BetterSolitaire.exe
+	@$(PYTHON) -B tests/check_win32_pe.py --gui --checkout-dir $(CURDIR) $(WIN32_DIST)/BetterSolitaire.exe
 	@echo "=== 2. Verifying exact dist directory and ZIP member parity ==="
-	@$(PYTHON) -c 'import pathlib, subprocess, sys, zipfile; \
+	@$(PYTHON) -B -c 'import pathlib, subprocess, sys, zipfile; \
 dist=pathlib.Path(sys.argv[1]); zpath=pathlib.Path(sys.argv[2]); \
 dist_set={p.relative_to(dist).as_posix() for p in dist.rglob("*") if p.is_file()}; \
 zf=zipfile.ZipFile(zpath); \
@@ -337,7 +337,7 @@ assert len(zip_raw)==len(set(zip_raw)), "Duplicate ZIP entries"; \
 assert all(n.startswith("BetterSolitaire/") for n in zip_raw), "ZIP entries must live under BetterSolitaire/"; \
 zip_set={n[len("BetterSolitaire/"):] for n in zip_raw}; \
 assert dist_set==zip_set, f"Dist vs ZIP mismatch: {dist_set^zip_set}"; \
-games=subprocess.check_output([sys.executable,"scripts/gen_catalog.py","--list"],text=True).splitlines(); \
+games=subprocess.check_output([sys.executable,"-B","scripts/gen_catalog.py","--list"],text=True).splitlines(); \
 assert len(games)==91; \
 decks=["anglo_poker","simplistic","tango_nuevo","minimum","minimum_dark","neoclassical","neoclassical_4_color"]; \
 suits=["club","diamond","heart","spade"]; \
@@ -366,7 +366,7 @@ $(ASAN_DIR)/test_png: tests/test_png.c src/ui_core/bs_png.c include/bs_png.h | $
 	$(CC) -std=c11 -Wall -Wextra -Werror $(ASAN_FLAGS) -Iinclude tests/test_png.c src/ui_core/bs_png.c -o $@
 
 test-png: $(BUILD_DIR)/test_png $(ASAN_DIR)/test_png $(DECK_STAMP)
-	@$(PYTHON) -c 'import pathlib, struct, sys; from scripts.build_decks import decode_png_rgba; decks=["anglo_poker","simplistic","tango_nuevo","minimum","minimum_dark","neoclassical","neoclassical_4_color"]; suits=["club","diamond","heart","spade"]; ranks=["1","2","3","4","5","6","7","8","9","10","jack","queen","king"]; keys=[f"{s}_{r}" for s in suits for r in ranks]+["joker_black","joker_red","back"]; out=open(sys.argv[1],"wb"); [out.write(struct.pack("<II", *decode_png_rgba(pathlib.Path(f"build/decks/{d}/{k}.png").read_bytes())[:2]) + decode_png_rgba(pathlib.Path(f"build/decks/{d}/{k}.png").read_bytes())[2]) for d in decks for k in keys]; out.close()' $(BUILD_DIR)/png_ref_385.bin
+	@$(PYTHON) -B -c 'import pathlib, struct, sys; from scripts.build_decks import decode_png_rgba; decks=["anglo_poker","simplistic","tango_nuevo","minimum","minimum_dark","neoclassical","neoclassical_4_color"]; suits=["club","diamond","heart","spade"]; ranks=["1","2","3","4","5","6","7","8","9","10","jack","queen","king"]; keys=[f"{s}_{r}" for s in suits for r in ranks]+["joker_black","joker_red","back"]; out=open(sys.argv[1],"wb"); [out.write(struct.pack("<II", *decode_png_rgba(pathlib.Path(f"build/decks/{d}/{k}.png").read_bytes())[:2]) + decode_png_rgba(pathlib.Path(f"build/decks/{d}/{k}.png").read_bytes())[2]) for d in decks for k in keys]; out.close()' $(BUILD_DIR)/png_ref_385.bin
 	./$(BUILD_DIR)/test_png $(BUILD_DIR)/decks $(BUILD_DIR)/png_ref_385.bin
 	./$(ASAN_DIR)/test_png $(BUILD_DIR)/decks $(BUILD_DIR)/png_ref_385.bin
 	@rm -f $(BUILD_DIR)/png_ref_385.bin
@@ -399,8 +399,12 @@ test-linux-ui: $(LINUX_MAC_DIR)/test_sdl2_abi $(LINUX_MAC_DIR)/BetterSolitaire $
 	@test -s $(BUILD_DIR)/smoke_linux/freecell_90s.png
 	@test -s $(BUILD_DIR)/smoke_linux/picker_90s.png
 	@test -s $(BUILD_DIR)/smoke_linux/klondike_teal_4color_90s.png
+	@rm -rf $(BUILD_DIR)/smoke_linux_headless
+	SDL_VIDEODRIVER=x11 ./$(LINUX_MAC_DIR)/BetterSolitaire --games-dir upstream/aisleriot/games --decks-dir $(BUILD_DIR)/decks --smoke-test $(BUILD_DIR)/smoke_linux_headless
+	@test -s $(BUILD_DIR)/smoke_linux_headless/klondike_90s.png
+	@rm -rf $(BUILD_DIR)/smoke_linux_headless
 	@rm -rf $(BUILD_DIR)/smoke_linux_asan
-	./$(ASAN_DIR)/BetterSolitaire_linux_ui --games-dir upstream/aisleriot/games --decks-dir $(BUILD_DIR)/decks --smoke-test $(BUILD_DIR)/smoke_linux_asan
+	SDL_VIDEODRIVER=x11 ./$(ASAN_DIR)/BetterSolitaire_linux_ui --games-dir upstream/aisleriot/games --decks-dir $(BUILD_DIR)/decks --smoke-test $(BUILD_DIR)/smoke_linux_asan
 	@test -s $(BUILD_DIR)/smoke_linux_asan/klondike_90s.png
 	@rm -rf $(BUILD_DIR)/smoke_linux_asan
 
@@ -451,7 +455,7 @@ $(LINUX_X64_DIR)/BetterSolitaire: $(LINUX_X64_DIR)/bs_linux_main.o $(LINUX_X64_D
 	$(LINUX_CC) $(CFLAGS_PROJECT) -Wl,--strip-all $^ -ldl -lm -lpthread -o $@
 
 $(LINUX_PNG_ICON): $(DECK_STAMP) scripts/build_win32_ico.py
-	$(PYTHON) scripts/build_win32_ico.py --spade-ace $(BUILD_DIR)/decks/anglo_poker/spade_1.png --out-png-256 $@
+	$(PYTHON) -B scripts/build_win32_ico.py --spade-ace $(BUILD_DIR)/decks/anglo_poker/spade_1.png --out-png-256 $@
 
 linux: $(LINUX_X64_DIR)/BetterSolitaire $(LINUX_PNG_ICON) $(DECK_STAMP) scripts/gen_catalog.py src/linux/README-DEVUAN.txt src/linux/BetterSolitaire.desktop
 	@rm -rf $(LINUX_DIST) $(LINUX_TAR)
@@ -462,7 +466,7 @@ linux: $(LINUX_X64_DIR)/BetterSolitaire $(LINUX_PNG_ICON) $(DECK_STAMP) scripts/
 	@cp src/linux/BetterSolitaire.desktop $(LINUX_DIST)/BetterSolitaire.desktop
 	@cp src/linux/README-DEVUAN.txt $(LINUX_DIST)/README-DEVUAN.txt
 	@cp upstream/aisleriot/games/api.scm $(LINUX_DIST)/games/
-	@for g in $$($(PYTHON) scripts/gen_catalog.py --list); do cp "upstream/aisleriot/games/$${g}.scm" "$(LINUX_DIST)/games/"; done
+	@for g in $$($(PYTHON) -B scripts/gen_catalog.py --list); do cp "upstream/aisleriot/games/$${g}.scm" "$(LINUX_DIST)/games/"; done
 	@for d in anglo_poker simplistic tango_nuevo minimum minimum_dark neoclassical neoclassical_4_color; do \
 		mkdir -p "$(LINUX_DIST)/decks/$${d}"; \
 		cp $(BUILD_DIR)/decks/$${d}/*.png "$(LINUX_DIST)/decks/$${d}/"; \
@@ -483,13 +487,23 @@ linux: $(LINUX_X64_DIR)/BetterSolitaire $(LINUX_PNG_ICON) $(DECK_STAMP) scripts/
 	@cp upstream/aisleriot/cards/README.minimum $(LINUX_DIST)/Licenses/README.minimum
 	@cp upstream/aisleriot/cards/README.neoclassical $(LINUX_DIST)/Licenses/README.neoclassical
 	@cp third_party/s7/LICENSE $(LINUX_DIST)/Licenses/s7-LICENSE
-	@$(PYTHON) -c 'import pathlib, sys, tarfile; root=pathlib.Path(sys.argv[1]); tpath=pathlib.Path(sys.argv[2]); files=sorted(p for p in root.rglob("*") if p.is_file()); tf=tarfile.open(tpath,"w:gz"); [tf.add(p, arcname=(pathlib.Path("BetterSolitaire")/p.relative_to(root)).as_posix()) for p in files]; tf.close(); print(f"LINUX DIST & TARBALL OK: {tpath} ({len(files)} files, {tpath.stat().st_size} bytes)")' $(LINUX_DIST) $(LINUX_TAR)
+	@$(PYTHON) -B -c 'import gzip, pathlib, sys, tarfile; \
+root=pathlib.Path(sys.argv[1]); tpath=pathlib.Path(sys.argv[2]); \
+files=sorted(p for p in root.rglob("*") if p.is_file()); \
+norm=lambda ti: (setattr(ti,"uid",0),setattr(ti,"gid",0),setattr(ti,"uname",""),setattr(ti,"gname",""),setattr(ti,"mtime",1700000000),ti)[-1]; \
+raw_f=open(tpath,"wb"); gz=gzip.GzipFile(filename="",mode="wb",fileobj=raw_f,mtime=0); \
+tf=tarfile.open(fileobj=gz,mode="w"); \
+[tf.add(p, arcname=(pathlib.Path("BetterSolitaire")/p.relative_to(root)).as_posix(), filter=norm) for p in files]; \
+tf.close(); gz.close(); raw_f.close(); \
+print(f"LINUX DIST & TARBALL OK: {tpath} ({len(files)} files, {tpath.stat().st_size} bytes)")' $(LINUX_DIST) $(LINUX_TAR)
 
 test-linux: linux
-	@echo "=== 1. ELF64 x86-64 / PT_INTERP / DT_NEEDED / GLIBC <= 2.31 / Path Leak Audit ==="
-	@$(PYTHON) tests/check_linux_elf.py --checkout-dir $(CURDIR) $(LINUX_DIST)/BetterSolitaire
-	@echo "=== 2. Verifying exact 502-file dist directory & tarball parity ==="
-	@$(PYTHON) -c 'import pathlib, subprocess, sys, tarfile; \
+	@echo "=== 1. ELF64 x86-64 / PT_INTERP / DT_NEEDED / GLIBC <= 2.31 / Tarball Ownership / Path Leak Audit ==="
+	@$(PYTHON) -B tests/check_linux_elf.py --checkout-dir $(CURDIR) --tarball $(LINUX_TAR) $(LINUX_DIST)/BetterSolitaire
+	@echo "=== 2. Verifying build_decks.py Python 3.9 compatibility & syntax ==="
+	@$(PYTHON) -B -c 'import pathlib; src=pathlib.Path("scripts/build_decks.py").read_text(encoding="utf-8"); assert "from __future__ import annotations" in src.splitlines()[:10], "Missing from __future__ import annotations in scripts/build_decks.py"; compile(src, "scripts/build_decks.py", "exec")'
+	@echo "=== 3. Verifying exact 502-file dist directory & tarball parity ==="
+	@$(PYTHON) -B -c 'import pathlib, subprocess, sys, tarfile; \
 dist=pathlib.Path(sys.argv[1]); tpath=pathlib.Path(sys.argv[2]); \
 dist_set={p.relative_to(dist).as_posix() for p in dist.rglob("*") if p.is_file()}; \
 tf=tarfile.open(tpath,"r:gz"); \
@@ -501,7 +515,7 @@ tar_set={n[len("BetterSolitaire/"):] for n in tar_raw}; \
 assert dist_set==tar_set, f"Dist vs tarball mismatch: {dist_set^tar_set}"; \
 exe_m=[m for m in members if m.name=="BetterSolitaire/BetterSolitaire"]; \
 assert len(exe_m)==1 and (exe_m[0].mode & 0o755)==0o755, f"BetterSolitaire mode must include 0755, got {oct(exe_m[0].mode)}"; \
-games=subprocess.check_output([sys.executable,"scripts/gen_catalog.py","--list"],text=True).splitlines(); \
+games=subprocess.check_output([sys.executable,"-B","scripts/gen_catalog.py","--list"],text=True).splitlines(); \
 assert len(games)==91; \
 decks=["anglo_poker","simplistic","tango_nuevo","minimum","minimum_dark","neoclassical","neoclassical_4_color"]; \
 suits=["club","diamond","heart","spade"]; \

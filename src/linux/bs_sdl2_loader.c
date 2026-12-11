@@ -250,8 +250,8 @@ static int wrap_capture_mouse(int enabled) {
     return SDL_CaptureMouse(enabled ? SDL_TRUE : SDL_FALSE);
 }
 
-static uint16_t wrap_get_mod_state(void) {
-    return (uint16_t)SDL_GetModState();
+static uint32_t wrap_get_mod_state(void) {
+    return (uint32_t)SDL_GetModState();
 }
 
 static bs_sdl_audio_device_id_t wrap_open_audio(const char *dev,

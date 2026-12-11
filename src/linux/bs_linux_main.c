@@ -243,9 +243,34 @@ static bool write_ini_atomic_to(const char *dir_path,
     }
 
     int dfd = open(dir_path, O_RDONLY);
-    if (dfd >= 0) {
-        (void)fsync(dfd);
-        (void)close(dfd);
+    if (dfd < 0) {
+        saved_err = errno;
+        if (err_buf && err_cap) {
+            snprintf(err_buf, err_cap, "Failed opening config dir for sync (%s).", strerror(saved_err));
+        }
+        return false;
+    }
+    if (fsync(dfd) != 0) {
+        saved_err = errno;
+        /* Exotic filesystems may reject directory fsync with EINVAL/EROFS/EBADF/ENOTSUP; surface real I/O errors. */
+        if (saved_err != EINVAL && saved_err != EROFS && saved_err != EBADF
+#ifdef ENOTSUP
+            && saved_err != ENOTSUP
+#endif
+        ) {
+            (void)close(dfd);
+            if (err_buf && err_cap) {
+                snprintf(err_buf, err_cap, "Failed syncing config directory (%s).", strerror(saved_err));
+            }
+            return false;
+        }
+    }
+    if (close(dfd) != 0) {
+        saved_err = errno;
+        if (err_buf && err_cap) {
+            snprintf(err_buf, err_cap, "Failed closing config directory (%s).", strerror(saved_err));
+        }
+        return false;
     }
     return true;
 }
@@ -534,6 +559,56 @@ static bool smoke_text(bs_linux_host_t *host, const char *txt) {
     return smoke_pump_event(host, &ev);
 }
 
+static bool smoke_navigate_to_slot(bs_linux_host_t *host, int target_slot_id) {
+    if (!bs_ctrl_has_focus(host->ctrl)) {
+        if (!smoke_key(host, BS_SDLK_RIGHT, 0u)) return false;
+    }
+    for (int step = 0; step < 48; ++step) {
+        if (bs_ctrl_has_focus(host->ctrl) && bs_ctrl_focused_slot_id(host->ctrl) == target_slot_id) {
+            return true;
+        }
+        const bs_board_layout_t *lay = bs_ctrl_layout(host->ctrl);
+        const bs_layout_slot_t *cur = bs_layout_find_slot_by_id(lay, bs_ctrl_focused_slot_id(host->ctrl));
+        const bs_layout_slot_t *dst = bs_layout_find_slot_by_id(lay, target_slot_id);
+        if (!cur || !dst || !dst->visible) {
+            return false;
+        }
+        double cx = cur->slot_rect.x + cur->slot_rect.w * 0.5;
+        double cy = cur->slot_rect.y + cur->slot_rect.h * 0.5;
+        double tx = dst->slot_rect.x + dst->slot_rect.w * 0.5;
+        double ty = dst->slot_rect.y + dst->slot_rect.h * 0.5;
+        if (fabs(ty - cy) > lay->card_h * 0.5) {
+            if (!smoke_key(host, (ty < cy) ? BS_SDLK_UP : BS_SDLK_DOWN, 0u)) return false;
+        } else if (fabs(tx - cx) > 1.0) {
+            if (!smoke_key(host, (tx < cx) ? BS_SDLK_LEFT : BS_SDLK_RIGHT, 0u)) return false;
+        } else {
+            break;
+        }
+    }
+    return bs_ctrl_has_focus(host->ctrl) && bs_ctrl_focused_slot_id(host->ctrl) == target_slot_id;
+}
+
+static size_t smoke_count_engine_cards(const bs_ctrl_t *ctrl) {
+    const bs_engine_t *eng = bs_ctrl_engine(ctrl);
+    if (!eng) return 0u;
+    size_t total = 0u;
+    size_t sc = bs_engine_get_slot_count(eng);
+    for (size_t i = 0; i < sc; ++i) {
+        const bs_slot_t *sl = bs_engine_get_slot(eng, i);
+        if (sl) total += sl->card_count;
+    }
+    return total;
+}
+
+static bool smoke_verify_render_pixels(bs_linux_host_t *host, int w, int h) {
+    bs_retro_ui_render(host->ui);
+    uint8_t *rgba = (uint8_t *)malloc((size_t)w * (size_t)h * 4u);
+    if (!rgba) return false;
+    int rc = host->sdl.RenderReadPixels(host->renderer, NULL, BS_SDL_PIXELFORMAT_RGBA32, rgba, w * 4);
+    free(rgba);
+    return rc == 0;
+}
+
 static bool smoke_save_screenshot(bs_linux_host_t *host, const char *out_dir, const char *filename, int w, int h) {
     bs_retro_ui_render(host->ui);
     uint8_t *rgba = (uint8_t *)malloc((size_t)w * (size_t)h * 4u);
@@ -714,7 +789,7 @@ static int run_smoke_test(bs_linux_host_t *host, const char *out_dir) {
     SM_ASSERT(strcmp(bs_ctrl_game_id(host->ctrl), "freecell") == 0);
     SM_ASSERT(smoke_save_screenshot(host, out_dir, "freecell_90s.png", W, H));
 
-    /* 6. FreeCell autoplay via SDL_GetPerformanceCounter + bs_ctrl_on_timer */
+    /* 6. FreeCell autoplay via real 60ms SDL_GetPerformanceCounter deadline + bs_ctrl_on_timer */
     uint64_t fc_seed = 0u;
     int fc_src = -1, fc_dst = -1;
     for (uint64_t s = 1; s <= 100 && fc_src < 0; ++s) {
@@ -723,62 +798,136 @@ static int run_smoke_test(bs_linux_host_t *host, const char *out_dir) {
         size_t sc = bs_engine_get_slot_count(eng);
         for (size_t i = 0; i < sc && fc_src < 0; ++i) {
             const bs_slot_t *sl = bs_engine_get_slot(eng, i);
-            if (!sl || sl->type != BS_SLOT_TABLEAU || sl->card_count == 0u) continue;
-            bs_card_t top = sl->cards[sl->card_count - 1u];
-            if (bs_card_rank(top) != 1u) continue;
+            if (!sl || sl->card_count == 0u) continue;
+            bool dok = false;
+            (void)bs_engine_drag_valid(eng, sl->id, 1u, &dok);
+            if (!dok) continue;
             for (size_t j = 0; j < sc; ++j) {
+                if (i == j) continue;
                 const bs_slot_t *dl = bs_engine_get_slot(eng, j);
                 bool ok = false;
-                if (dl && dl->type == BS_SLOT_FOUNDATION &&
-                    bs_engine_drop_valid(eng, sl->id, dl->id, 1u, &ok) == BS_OK && ok) {
-                    fc_seed = s;
-                    fc_src = sl->id;
-                    fc_dst = dl->id;
+                if (!dl || bs_engine_drop_valid(eng, sl->id, dl->id, 1u, &ok) != BS_OK || !ok) continue;
+                if (bs_engine_move_cards(eng, sl->id, dl->id, 1u) == BS_OK) {
+                    if (bs_engine_has_delayed_call(eng)) {
+                        fc_seed = s;
+                        fc_src = sl->id;
+                        fc_dst = dl->id;
+                        break;
+                    }
+                    (void)bs_engine_undo(eng);
+                }
+            }
+        }
+    }
+    SM_ASSERT(fc_seed != 0u && fc_src >= 0 && fc_dst >= 0);
+    SM_ASSERT(bs_ctrl_load_game(host->ctrl, "freecell", fc_seed));
+    size_t fc_found_before = 0u;
+    {
+        const bs_engine_t *feng = bs_ctrl_engine(host->ctrl);
+        for (size_t i = 0; i < bs_engine_get_slot_count(feng); ++i) {
+            const bs_slot_t *s = bs_engine_get_slot(feng, i);
+            if (s && s->type == BS_SLOT_FOUNDATION) fc_found_before += s->card_count;
+        }
+    }
+    SM_ASSERT(bs_ctrl_move_cards(host->ctrl, fc_src, fc_dst, 1u) == BS_OK);
+    reconcile_autoplay_timer(host);
+    SM_ASSERT(bs_ctrl_active_timer_id(host->ctrl) != 0u);
+    /* Verify autoplay does NOT fire early before the 60ms deadline */
+    if (host->sdl.GetPerformanceCounter() < host->timer_deadline_ticks) {
+        SM_ASSERT(!pump_autoplay_if_due(host, false));
+        SM_ASSERT(bs_ctrl_active_timer_id(host->ctrl) != 0u);
+    }
+    int autoplay_ticks = 0;
+    int wait_iters = 0;
+    while (bs_ctrl_active_timer_id(host->ctrl) != 0u && autoplay_ticks < 64 && wait_iters < 400) {
+        if (pump_autoplay_if_due(host, false)) {
+            autoplay_ticks++;
+        } else {
+            host->sdl.Delay(10u);
+            wait_iters++;
+        }
+    }
+    SM_ASSERT(autoplay_ticks >= 1);
+    SM_ASSERT(bs_ctrl_active_timer_id(host->ctrl) == 0u);
+    {
+        const bs_engine_t *feng = bs_ctrl_engine(host->ctrl);
+        size_t fc_found_after = 0u;
+        for (size_t i = 0; i < bs_engine_get_slot_count(feng); ++i) {
+            const bs_slot_t *s = bs_engine_get_slot(feng, i);
+            if (s && s->type == BS_SLOT_FOUNDATION) fc_found_after += s->card_count;
+        }
+        SM_ASSERT(fc_found_after > fc_found_before);
+    }
+
+    /* 7. Spider & Fourteen load + layout + card count + render verification */
+    SM_ASSERT(bs_ctrl_load_game(host->ctrl, "spider", 1ULL));
+    bs_retro_ui_resize(host->ui, W, H);
+    SM_ASSERT(bs_ctrl_layout(host->ctrl)->slot_count >= 12u);
+    SM_ASSERT(smoke_count_engine_cards(host->ctrl) == 104u);
+    SM_ASSERT(smoke_verify_render_pixels(host, W, H));
+
+    SM_ASSERT(bs_ctrl_load_game(host->ctrl, "fourteen", 1ULL));
+    bs_retro_ui_resize(host->ui, W, H);
+    lay = bs_ctrl_layout(host->ctrl);
+    SM_ASSERT(lay->slot_count >= 12u);
+    SM_ASSERT(smoke_count_engine_cards(host->ctrl) == 52u);
+    const bs_layout_slot_t *off_slot = bs_layout_find_slot_by_id(lay, 12);
+    SM_ASSERT(off_slot != NULL && !off_slot->visible);
+    for (int step = 0; step < 16; ++step) {
+        SM_ASSERT(smoke_key(host, BS_SDLK_RIGHT, 0u));
+        SM_ASSERT(bs_ctrl_focused_slot_id(host->ctrl) != 12);
+    }
+    SM_ASSERT(smoke_key(host, BS_SDLK_ESCAPE, 0u));
+    SM_ASSERT(smoke_verify_render_pixels(host, W, H));
+
+    /* 8. Deterministic Treize same-pile keyboard pairing (UI/keyboard path + wrong-card refusal) */
+    uint64_t tr_seed = 0u;
+    int tr_clicks = 0;
+    for (uint64_t s = 1; s <= 300 && tr_seed == 0u; ++s) {
+        SM_ASSERT(bs_ctrl_load_game(host->ctrl, "treize", s));
+        bs_engine_t *te = bs_ctrl_engine_mut(host->ctrl);
+        for (int c = 1; c <= 14; ++c) {
+            if (bs_engine_click(te, 0) != BS_OK) break;
+            const bs_slot_t *s2 = bs_engine_get_slot(te, 2);
+            if (s2 && s2->card_count >= 3u) {
+                bool ok_drop = false;
+                (void)bs_engine_drop_valid(te, 2, 2, 1u, &ok_drop);
+                if (ok_drop) {
+                    tr_seed = s;
+                    tr_clicks = c;
                     break;
                 }
             }
         }
     }
-    SM_ASSERT(fc_seed != 0u);
-    SM_ASSERT(bs_ctrl_move_cards(host->ctrl, fc_src, fc_dst, 1u) == BS_OK);
-    reconcile_autoplay_timer(host);
-    int autoplay_ticks = 0;
-    while (bs_ctrl_active_timer_id(host->ctrl) != 0u && autoplay_ticks < 64) {
-        SM_ASSERT(pump_autoplay_if_due(host, true));
-        autoplay_ticks++;
+    SM_ASSERT(tr_seed != 0u && tr_clicks >= 1);
+    SM_ASSERT(bs_ctrl_load_game(host->ctrl, "treize", tr_seed));
+    bs_retro_ui_resize(host->ui, W, H);
+    for (int c = 0; c < tr_clicks; ++c) {
+        SM_ASSERT(smoke_navigate_to_slot(host, 0));
+        SM_ASSERT(smoke_key(host, BS_SDLK_RETURN, 0u));
     }
-    SM_ASSERT(bs_ctrl_active_timer_id(host->ctrl) == 0u);
-
-    /* 7. Treize same-pile keyboard pairing check */
-    uint64_t tr_seed = 0u;
-    int tr_slot = -1;
-    int tr_idx = -1;
-    for (uint64_t s = 1; s <= 200 && tr_slot < 0; ++s) {
-        SM_ASSERT(bs_ctrl_load_game(host->ctrl, "treize", s));
-        bs_engine_t *eng = bs_ctrl_engine_mut(host->ctrl);
-        size_t sc = bs_engine_get_slot_count(eng);
-        for (size_t i = 0; i < sc && tr_slot < 0; ++i) {
-            const bs_slot_t *sl = bs_engine_get_slot(eng, i);
-            if (!sl || sl->type != BS_SLOT_TABLEAU || sl->card_count < 2u) continue;
-            uint8_t r_top = bs_card_rank(sl->cards[sl->card_count - 1u]);
-            uint8_t r_prev = bs_card_rank(sl->cards[sl->card_count - 2u]);
-            if ((int)r_top + (int)r_prev == 13) {
-                bool dok = false;
-                if (bs_engine_drag_valid(eng, sl->id, 1u, &dok) == BS_OK && dok) {
-                    tr_seed = s;
-                    tr_slot = sl->id;
-                    tr_idx = (int)(sl->card_count - 1u);
-                }
-            }
-        }
-    }
-    if (tr_seed != 0u) {
-        size_t before_cnt = bs_engine_get_slot(bs_ctrl_engine(host->ctrl), (size_t)tr_slot)->card_count;
-        SM_ASSERT(bs_ctrl_move_cards(host->ctrl, tr_slot, tr_slot, 1u) == BS_OK);
-        size_t after_cnt = bs_engine_get_slot(bs_ctrl_engine(host->ctrl), (size_t)tr_slot)->card_count;
-        SM_ASSERT(after_cnt < before_cnt);
-        (void)tr_idx;
-    }
+    size_t trk_pre = bs_engine_get_slot(bs_ctrl_engine(host->ctrl), 2)->card_count;
+    SM_ASSERT(trk_pre >= 3u && smoke_navigate_to_slot(host, 2));
+    int top_cidx = (int)(trk_pre - 1u);
+    SM_ASSERT(bs_ctrl_focused_card_index(host->ctrl) == top_cidx);
+    SM_ASSERT(smoke_key(host, BS_SDLK_SPACE, 0u));
+    SM_ASSERT(bs_ctrl_has_pickup(host->ctrl) && bs_ctrl_pickup_slot_id(host->ctrl) == 2 &&
+              bs_ctrl_pickup_card_index(host->ctrl) == top_cidx);
+    /* Left x2 -> sel_card_index - 2 -> Space must refuse */
+    SM_ASSERT(smoke_key(host, BS_SDLK_LEFT, 0u));
+    SM_ASSERT(smoke_key(host, BS_SDLK_LEFT, 0u));
+    SM_ASSERT(bs_ctrl_focused_slot_id(host->ctrl) == 2 && bs_ctrl_focused_card_index(host->ctrl) == top_cidx - 2);
+    SM_ASSERT(smoke_key(host, BS_SDLK_SPACE, 0u));
+    SM_ASSERT(bs_engine_get_slot(bs_ctrl_engine(host->ctrl), 2)->card_count == trk_pre &&
+              bs_ctrl_has_pickup(host->ctrl));
+    /* Right -> sel_card_index - 1 -> Space must pair and remove both cards */
+    SM_ASSERT(smoke_key(host, BS_SDLK_RIGHT, 0u));
+    SM_ASSERT(bs_ctrl_focused_slot_id(host->ctrl) == 2 && bs_ctrl_focused_card_index(host->ctrl) == top_cidx - 1);
+    SM_ASSERT(smoke_key(host, BS_SDLK_SPACE, 0u));
+    SM_ASSERT(bs_engine_get_slot(bs_ctrl_engine(host->ctrl), 2)->card_count == trk_pre - 2u &&
+              !bs_ctrl_has_pickup(host->ctrl));
+    SM_ASSERT(smoke_key(host, BS_SDLK_ESCAPE, 0u));
 
     /* 8. Teal 95 theme (3) + neoclassical_4_color screenshot */
     SM_ASSERT(bs_retro_ui_load_deck(host->ui, "neoclassical_4_color"));
@@ -853,10 +1002,10 @@ static int run_smoke_test(bs_linux_host_t *host, const char *out_dir) {
     SM_ASSERT(host->real_user_config_writes == 0u);
     SM_ASSERT(host->audio_open_count == 0u);
 
+    bs_retro_ui_set_renderer(host->ui, NULL);
+    host->renderer = NULL;
     host->sdl.DestroyRenderer(rend);
     host->sdl.FreeSurface(surf);
-    host->renderer = NULL;
-    bs_retro_ui_set_renderer(host->ui, NULL);
 
     printf("ALL LINUX 90S UI SMOKE TESTS PASSED (dlopen SDL %u.%u.%u, writes=%zu, audio=%zu)\n",
            (unsigned)host->sdl.linked_version.major,
@@ -914,7 +1063,10 @@ int main(int argc, char **argv) {
         return 1;
     }
 
-    if (host.sdl.Init(BS_SDL_INIT_VIDEO | BS_SDL_INIT_TIMER) != 0) {
+    uint32_t init_flags = host.smoke_mode
+        ? (BS_SDL_INIT_EVENTS | BS_SDL_INIT_TIMER)
+        : (BS_SDL_INIT_VIDEO | BS_SDL_INIT_TIMER);
+    if (host.sdl.Init(init_flags) != 0) {
         fprintf(stderr, "BetterSolitaire SDL_Init failed: %s\n", host.sdl.GetError());
         bs_sdl2_unload(&host.sdl);
         return 1;
@@ -1031,10 +1183,17 @@ int main(int argc, char **argv) {
     if (!start_game || start_game[0] == '\0' || !bs_catalog_contains(start_game)) {
         start_game = "klondike";
     }
-    if (!bs_ctrl_load_game(host.ctrl, start_game, 0u) && strcmp(start_game, "klondike") != 0) {
-        if (!bs_ctrl_load_game(host.ctrl, "klondike", 0u)) {
-            bs_retro_ui_show_notice(host.ui, "Startup Load Error", "Failed to load starting game. Verify games directory.");
-        }
+    bool loaded = bs_ctrl_load_game(host.ctrl, start_game, 0u);
+    if (!loaded && strcmp(start_game, "klondike") != 0) {
+        loaded = bs_ctrl_load_game(host.ctrl, "klondike", 0u);
+    }
+    if (!loaded) {
+        const bs_engine_t *eng = bs_ctrl_engine(host.ctrl);
+        const char *eng_err = eng ? bs_engine_get_last_error(eng) : NULL;
+        char msg[256];
+        snprintf(msg, sizeof(msg), "Failed to load starting game (%s). %s",
+                 start_game, (eng_err && eng_err[0]) ? eng_err : "Verify games directory.");
+        bs_retro_ui_show_notice(host.ui, "Startup Load Error", msg);
     }
     bs_retro_ui_resize(host.ui, cur_w, cur_h);
     {
@@ -1093,9 +1252,16 @@ int main(int argc, char **argv) {
         host.audio_dev = 0u;
     }
     free_audio_clips(&host);
+    bs_retro_ui_set_renderer(host.ui, NULL);
     bs_retro_ui_destroy(host.ui);
-    host.sdl.DestroyRenderer(host.renderer);
-    host.sdl.DestroyWindow(host.window);
+    if (host.renderer) {
+        host.sdl.DestroyRenderer(host.renderer);
+        host.renderer = NULL;
+    }
+    if (host.window) {
+        host.sdl.DestroyWindow(host.window);
+        host.window = NULL;
+    }
     bs_ctrl_destroy(host.ctrl);
     host.sdl.Quit();
     bs_sdl2_unload(&host.sdl);

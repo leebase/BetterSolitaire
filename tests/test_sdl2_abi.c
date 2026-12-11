@@ -24,6 +24,7 @@ _Static_assert(sizeof(bs_sdl_mouse_button_event_t) == sizeof(SDL_MouseButtonEven
 _Static_assert(sizeof(bs_sdl_event_t) == sizeof(SDL_Event), "SDL_Event size mismatch");
 _Static_assert(_Alignof(bs_sdl_event_t) == _Alignof(SDL_Event), "SDL_Event alignment mismatch");
 _Static_assert(sizeof(bs_sdl_audio_spec_t) == sizeof(SDL_AudioSpec), "SDL_AudioSpec size mismatch");
+_Static_assert(sizeof(SDL_Keymod) == sizeof(uint32_t), "SDL_Keymod ABI size mismatch");
 
 /* Field offset parity checks */
 _Static_assert(offsetof(bs_sdl_rect_t, x) == offsetof(SDL_Rect, x), "rect.x");
@@ -74,6 +75,7 @@ int main(void) {
     ASSERT_TRUE(BS_SDL_INIT_TIMER == SDL_INIT_TIMER);
     ASSERT_TRUE(BS_SDL_INIT_AUDIO == SDL_INIT_AUDIO);
     ASSERT_TRUE(BS_SDL_INIT_VIDEO == SDL_INIT_VIDEO);
+    ASSERT_TRUE(BS_SDL_INIT_EVENTS == SDL_INIT_EVENTS);
     ASSERT_TRUE(BS_SDL_WINDOW_SHOWN == SDL_WINDOW_SHOWN);
     ASSERT_TRUE(BS_SDL_WINDOW_RESIZABLE == SDL_WINDOW_RESIZABLE);
     ASSERT_TRUE(BS_SDL_WINDOW_ALLOW_HIGHDPI == SDL_WINDOW_ALLOW_HIGHDPI);
@@ -149,10 +151,11 @@ int main(void) {
                 BS_SDL2_ERR_MISSING_SYMBOL);
     ASSERT_TRUE(strstr(err, "SDL_GetVersion") != NULL);
 
-    /* Load real SDL2 dynamically and push/poll synthetic event through SDL's queue */
+    /* Load real SDL2 dynamically and push/poll synthetic event through SDL's queue (headless events+timer only) */
     ASSERT_TRUE(bs_sdl2_load(&api, err, sizeof(err)) == BS_SDL2_LOAD_OK);
     ASSERT_TRUE(api.linked_version.major >= 2u);
-    ASSERT_TRUE(api.Init(BS_SDL_INIT_VIDEO | BS_SDL_INIT_TIMER) == 0);
+    ASSERT_TRUE(api.Init(BS_SDL_INIT_EVENTS | BS_SDL_INIT_TIMER) == 0);
+    (void)api.GetModState();
 
     bs_sdl_event_t ev;
     memset(&ev, 0, sizeof(ev));

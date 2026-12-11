@@ -165,20 +165,30 @@ static int test_klondike_and_capture(bs_ctrl_t *ctrl) {
     bs_ctrl_on_mouse_up(ctrl, 2.0, 2.0);
     ASSERT_TRUE(bs_engine_get_slot(eng, 1)->card_count == waste_pre);
 
-    /* Qualified double-click on exposed Ace */
+    /* Capture loss clears first-click identity; normal on_mouse_up preserves it */
     const bs_layout_slot_t *ace_l = bs_layout_find_slot_by_id(bs_ctrl_layout(ctrl), ace_slot_id);
     ASSERT_TRUE(ace_l != NULL && ace_l->visible_count > 0);
+    size_t ace_slot_idx = ace_l->slot_index;
     bs_rect_t ace_r = slot_center_rect(ace_l);
     double ax = ace_r.x + ace_r.w * 0.5;
     double ay = ace_r.y + ace_r.h * 0.5;
-    size_t ace_before = bs_engine_get_slot(eng, ace_l->slot_index)->card_count;
+    size_t ace_before = bs_engine_get_slot(eng, ace_slot_idx)->card_count;
     uint64_t sc_dbl = bs_ctrl_single_click_count(ctrl);
     uint64_t dc_dbl = bs_ctrl_double_click_count(ctrl);
+    bs_ctrl_on_mouse_down(ctrl, ax, ay, 1);
+    bs_ctrl_on_capture_lost(ctrl);
+    click_point(ctrl, ax, ay, 2);
+    ASSERT_TRUE(bs_ctrl_double_click_count(ctrl) == dc_dbl);
+    ASSERT_TRUE(bs_ctrl_single_click_count(ctrl) == sc_dbl + 1u);
+    ASSERT_TRUE(bs_engine_get_slot(eng, ace_slot_idx)->card_count == ace_before);
+
+    /* Qualified double-click on exposed Ace (normal on_mouse_up preserves first-click identity) */
+    bs_ctrl_on_capture_lost(ctrl);
     click_point(ctrl, ax, ay, 1);
     click_point(ctrl, ax, ay, 2);
-    ASSERT_TRUE(bs_engine_get_slot(eng, ace_l->slot_index)->card_count == ace_before - 1u);
+    ASSERT_TRUE(bs_engine_get_slot(eng, ace_slot_idx)->card_count == ace_before - 1u);
     ASSERT_TRUE(bs_ctrl_double_click_count(ctrl) == dc_dbl + 1u);
-    ASSERT_TRUE(bs_ctrl_single_click_count(ctrl) == sc_dbl + 1u);
+    ASSERT_TRUE(bs_ctrl_single_click_count(ctrl) == sc_dbl + 2u);
 
     /* Test on_capture_lost() mid-drag cancels cleanly without mutating board */
     const bs_layout_slot_t *src_l = bs_layout_find_slot_by_id(bs_ctrl_layout(ctrl), legal_src);
@@ -188,22 +198,26 @@ static int test_klondike_and_capture(bs_ctrl_t *ctrl) {
     bs_rect_t dst_r = slot_center_rect(dst_l);
     double x1 = src_r.x + src_r.w * 0.5, y1 = src_r.y + src_r.h * 0.5;
     double x2 = dst_r.x + dst_r.w * 0.5, y2 = dst_r.y + dst_r.h * 0.5;
-    size_t src_count_pre = bs_engine_get_slot(eng, src_l->slot_index)->card_count;
-    size_t dst_count_pre = bs_engine_get_slot(eng, dst_l->slot_index)->card_count;
+    size_t src_idx_pre = src_l->slot_index;
+    size_t dst_idx_pre = dst_l->slot_index;
+    size_t src_vis_pre = src_l->visible_count;
+    size_t src_count_pre = bs_engine_get_slot(eng, src_idx_pre)->card_count;
+    size_t dst_count_pre = bs_engine_get_slot(eng, dst_idx_pre)->card_count;
 
     bs_ctrl_on_mouse_down(ctrl, x1, y1, 1);
     bs_ctrl_on_mouse_move(ctrl, x1 + 12.0, y1 + 12.0);
     ASSERT_TRUE(bs_ctrl_is_dragging(ctrl));
-    ASSERT_TRUE(bs_layout_find_slot_by_id(bs_ctrl_layout(ctrl), legal_src)->visible_count < src_l->visible_count ||
-                bs_ctrl_layout(ctrl)->hidden_slot_id == legal_src);
+    ASSERT_TRUE(bs_ctrl_layout(ctrl)->hidden_slot_id == legal_src);
+    ASSERT_TRUE(bs_layout_find_slot_by_id(bs_ctrl_layout(ctrl), legal_src)->visible_count == src_vis_pre - 1u);
     bs_ctrl_on_capture_lost(ctrl);
     ASSERT_TRUE(!bs_ctrl_is_dragging(ctrl));
     ASSERT_TRUE(bs_ctrl_gesture_state(ctrl) == BS_GESTURE_IDLE);
     ASSERT_TRUE(bs_ctrl_layout(ctrl)->hidden_slot_id == -1);
-    ASSERT_TRUE(bs_engine_get_slot(eng, src_l->slot_index)->card_count == src_count_pre);
-    ASSERT_TRUE(bs_engine_get_slot(eng, dst_l->slot_index)->card_count == dst_count_pre);
+    ASSERT_TRUE(bs_layout_find_slot_by_id(bs_ctrl_layout(ctrl), legal_src)->visible_count == src_vis_pre);
+    ASSERT_TRUE(bs_engine_get_slot(eng, src_idx_pre)->card_count == src_count_pre);
+    ASSERT_TRUE(bs_engine_get_slot(eng, dst_idx_pre)->card_count == dst_count_pre);
     bs_ctrl_on_mouse_up(ctrl, x2, y2);
-    ASSERT_TRUE(bs_engine_get_slot(eng, dst_l->slot_index)->card_count == dst_count_pre);
+    ASSERT_TRUE(bs_engine_get_slot(eng, dst_idx_pre)->card_count == dst_count_pre);
 
     /* Real drag-drop move */
     drag_points(ctrl, x1, y1, x2, y2);
@@ -234,21 +248,29 @@ static int test_klondike_and_capture(bs_ctrl_t *ctrl) {
     const bs_layout_slot_t *k_waste3 = bs_layout_find_slot_by_id(bs_ctrl_layout(ctrl), 1);
     ASSERT_TRUE(k_waste3 && k_waste3->total_cards == 6u && k_waste3->visible_count == 3u);
 
-    /* Keyboard Klondike (Return click, Space pickup/drop + resize preserve, Shift+Return Ace, Escape) */
+    /* Switch back from Draw-3 to Draw-1 and verify load_game resets to Single */
+    ASSERT_TRUE(bs_ctrl_toggle_option_matching(ctrl, "Single", klondike_seed));
     ASSERT_TRUE(bs_ctrl_load_game(ctrl, "klondike", klondike_seed));
-    ASSERT_TRUE(bs_ctrl_toggle_option_matching(ctrl, "Single", klondike_seed) || true);
-    /* Re-ensure draw-1 */
+    ASSERT_TRUE(!bs_ctrl_toggle_option_matching(ctrl, "Single", klondike_seed));
+    /* Verify draw-1 option state explicitly */
     opts = NULL; opt_count = 0;
-    bs_engine_get_options(bs_ctrl_engine_mut(ctrl), &opts, &opt_count);
+    ASSERT_TRUE(bs_engine_get_options(bs_ctrl_engine_mut(ctrl), &opts, &opt_count) == BS_OK);
+    bool single_is_set = false;
+    bool three_is_set = false;
     for (size_t i = 0; i < opt_count; ++i) {
         if (opts[i].display_name && strstr(opts[i].display_name, "Three") && opts[i].set) {
-            bs_ctrl_toggle_option_bit(ctrl, opts[i].bit, klondike_seed);
-            break;
+            three_is_set = true;
+            ASSERT_TRUE(bs_ctrl_toggle_option_bit(ctrl, opts[i].bit, klondike_seed));
+        }
+        if (opts[i].display_name && strstr(opts[i].display_name, "Single") && opts[i].set) {
+            single_is_set = true;
         }
     }
     bs_options_free(opts, opt_count);
+    ASSERT_TRUE(single_is_set && !three_is_set);
     ASSERT_TRUE(bs_ctrl_load_game(ctrl, "klondike", klondike_seed));
 
+    /* Keyboard Klondike (Return click, Space pickup/drop + resize preserve, Shift+Return Ace, Escape) */
     size_t kb_stock_start = bs_engine_get_slot(eng, 0)->card_count;
     ASSERT_TRUE(navigate_to_slot(ctrl, 0));
     ASSERT_TRUE(bs_ctrl_on_key(ctrl, BS_KEY_RETURN, 0));

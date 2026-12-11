@@ -79,6 +79,7 @@ typedef struct {
 
     uint64_t armed_timer_id;
     bool releasing_capture;
+    int modal_depth;
     uint32_t save_seq;
     bool save_error_shown;
 
@@ -225,7 +226,9 @@ static void save_ini_atomic(bs_win32_app_t *app) {
         free(data);
         if (!app->save_error_shown && app->hwnd) {
             app->save_error_shown = true;
+            app->modal_depth++;
             MessageBoxW(app->hwnd, L"Unable to create temporary settings file.", L"Save Warning", MB_OK | MB_ICONWARNING);
+            app->modal_depth--;
         }
         return;
     }
@@ -244,14 +247,18 @@ static void save_ini_atomic(bs_win32_app_t *app) {
     if (write_ok && !FlushFileBuffers(h)) {
         write_ok = false;
     }
-    CloseHandle(h);
+    if (!CloseHandle(h)) {
+        write_ok = false;
+    }
     free(data);
 
     if (!write_ok || !MoveFileExW(tmp_path, app->ini_path_w, MOVEFILE_REPLACE_EXISTING)) {
         DeleteFileW(tmp_path);
         if (!app->save_error_shown && app->hwnd) {
             app->save_error_shown = true;
+            app->modal_depth++;
             MessageBoxW(app->hwnd, L"Unable to save settings to BetterSolitaire.ini.", L"Save Warning", MB_OK | MB_ICONWARNING);
+            app->modal_depth--;
         }
         return;
     }
@@ -502,13 +509,18 @@ static void refresh_all_and_maybe_prompt(bs_win32_app_t *app) {
     uint64_t gen = bs_ctrl_deal_gen(app->ctrl);
 
     if (st == BS_STATE_WON || st == BS_STATE_OVER) {
+        if (app->modal_depth > 0) {
+            return;
+        }
         if (app->last_prompted_deal_gen != gen || app->last_prompted_state != st) {
             app->last_prompted_deal_gen = gen;
             app->last_prompted_state = st;
             if (st == BS_STATE_WON) {
                 save_ini_atomic(app);
             }
+            app->modal_depth++;
             bs_win32_outcome_action_t act = bs_win32_dialog_outcome(app->hwnd, app->hinst, app->ctrl, st == BS_STATE_WON);
+            app->modal_depth--;
             if (act == BS_OUTCOME_NEW_DEAL) {
                 bs_ctrl_new_deal(app->ctrl, 0u);
                 save_ini_atomic(app);
@@ -852,6 +864,29 @@ static void switch_to_game(bs_win32_app_t *app, const char *game_id, uint64_t se
         rebuild_dynamic_menus(app);
         save_ini_atomic(app);
         refresh_all_and_maybe_prompt(app);
+    } else {
+        char disp[128] = {0};
+        bs_catalog_format_display_name(game_id, disp, sizeof(disp));
+        const bs_engine_t *eng = bs_ctrl_engine(app->ctrl);
+        const char *eng_err = eng ? bs_engine_get_last_error(eng) : NULL;
+        wchar_t w_disp[128] = {0}, w_err[256] = {0}, w_msg[512] = {0};
+        utf8_to_wide_s(disp[0] ? disp : game_id, w_disp, 128);
+        if (eng_err && eng_err[0] != '\0') {
+            utf8_to_wide_s(eng_err, w_err, 256);
+            _snwprintf(w_msg, 512,
+                       L"Failed to load \"%s\".\r\n\r\n%s",
+                       w_disp, w_err);
+        } else {
+            _snwprintf(w_msg, 512,
+                       L"Failed to load \"%s\". Please verify the games directory next to BetterSolitaire.exe.",
+                       w_disp);
+        }
+        w_msg[511] = L'\0';
+        app->modal_depth++;
+        MessageBoxW(app->hwnd, w_msg, L"Load Game Error", MB_OK | MB_ICONERROR);
+        app->modal_depth--;
+        rebuild_dynamic_menus(app);
+        refresh_all_and_maybe_prompt(app);
     }
 }
 
@@ -871,19 +906,30 @@ static void handle_command(bs_win32_app_t *app, UINT cmd_id) {
     }
     if (cmd_id == IDM_GAME_SEEDED) {
         uint64_t seed = 0u;
-        if (bs_win32_dialog_seeded_deal(app->hwnd, app->hinst, bs_ctrl_seed(app->ctrl), &seed)) {
+        app->modal_depth++;
+        bool accepted = bs_win32_dialog_seeded_deal(app->hwnd, app->hinst, bs_ctrl_seed(app->ctrl), &seed);
+        app->modal_depth--;
+        if (accepted) {
             bs_ctrl_new_deal(app->ctrl, seed);
             save_ini_atomic(app);
+            refresh_all_and_maybe_prompt(app);
+        } else if (app->modal_depth == 0) {
             refresh_all_and_maybe_prompt(app);
         }
         return;
     }
     if (cmd_id == IDM_GAME_SELECT) {
         char gid[64] = {0};
-        if (bs_win32_dialog_select_game(app->hwnd, app->hinst, app->ctrl, save_cb_bridge, app, gid, sizeof(gid))) {
+        app->modal_depth++;
+        bool accepted = bs_win32_dialog_select_game(app->hwnd, app->hinst, app->ctrl, save_cb_bridge, app, gid, sizeof(gid));
+        app->modal_depth--;
+        if (accepted) {
             switch_to_game(app, gid, 0u);
         } else {
             rebuild_dynamic_menus(app);
+            if (app->modal_depth == 0) {
+                refresh_all_and_maybe_prompt(app);
+            }
         }
         return;
     }
@@ -894,7 +940,12 @@ static void handle_command(bs_win32_app_t *app, UINT cmd_id) {
         return;
     }
     if (cmd_id == IDM_GAME_STATS) {
+        app->modal_depth++;
         bs_win32_dialog_statistics(app->hwnd, app->hinst, app->ctrl, save_cb_bridge, app);
+        app->modal_depth--;
+        if (app->modal_depth == 0) {
+            refresh_all_and_maybe_prompt(app);
+        }
         return;
     }
     if (cmd_id == IDM_QUICK_KLONDIKE) { switch_to_game(app, "klondike", 0u); return; }
@@ -926,7 +977,12 @@ static void handle_command(bs_win32_app_t *app, UINT cmd_id) {
         return;
     }
     if (cmd_id == IDM_HELP_ABOUT) {
+        app->modal_depth++;
         bs_win32_dialog_about(app->hwnd);
+        app->modal_depth--;
+        if (app->modal_depth == 0) {
+            refresh_all_and_maybe_prompt(app);
+        }
         return;
     }
 
@@ -946,16 +1002,24 @@ static void handle_command(bs_win32_app_t *app, UINT cmd_id) {
                 return;
             }
             if (bs_ctrl_option_needs_confirm(app->ctrl, bit)) {
-                if (MessageBoxW(app->hwnd,
-                                L"Changing game options starts a new deal. Continue?",
-                                L"Change Game Option",
-                                MB_YESNO | MB_ICONQUESTION) != IDYES) {
+                app->modal_depth++;
+                int res = MessageBoxW(app->hwnd,
+                                      L"Changing game options starts a new deal. Continue?",
+                                      L"Change Game Option",
+                                      MB_YESNO | MB_ICONQUESTION);
+                app->modal_depth--;
+                if (res != IDYES) {
+                    if (app->modal_depth == 0) {
+                        refresh_all_and_maybe_prompt(app);
+                    }
                     return;
                 }
             }
             if (bs_ctrl_toggle_option_bit(app->ctrl, bit, 0u)) {
                 rebuild_dynamic_menus(app);
                 save_ini_atomic(app);
+                refresh_all_and_maybe_prompt(app);
+            } else if (app->modal_depth == 0) {
                 refresh_all_and_maybe_prompt(app);
             }
         }
@@ -1241,14 +1305,36 @@ int WINAPI WinMain(HINSTANCE hInst, HINSTANCE hPrev, LPSTR lpCmd, int nShow) {
     if (!start_game || start_game[0] == '\0' || !bs_catalog_contains(start_game)) {
         start_game = "klondike";
     }
-    if (!bs_ctrl_load_game(g_app.ctrl, start_game, 0u)) {
-        (void)bs_ctrl_load_game(g_app.ctrl, "klondike", 0u);
+    bool loaded = bs_ctrl_load_game(g_app.ctrl, start_game, 0u);
+    if (!loaded && strcmp(start_game, "klondike") != 0) {
+        loaded = bs_ctrl_load_game(g_app.ctrl, "klondike", 0u);
     }
     rebuild_dynamic_menus(&g_app);
     refresh_all_and_maybe_prompt(&g_app);
 
     ShowWindow(hwnd, nShow ? nShow : SW_SHOWDEFAULT);
     UpdateWindow(hwnd);
+
+    if (!loaded) {
+        const bs_engine_t *eng = bs_ctrl_engine(g_app.ctrl);
+        const char *eng_err = eng ? bs_engine_get_last_error(eng) : NULL;
+        wchar_t w_err[256] = {0}, w_msg[512] = {0};
+        if (eng_err && eng_err[0] != '\0') {
+            utf8_to_wide_s(eng_err, w_err, 256);
+            _snwprintf(w_msg, 512,
+                       L"Failed to load starting game.\r\n\r\n%s\r\n\r\nPlease verify the games directory next to BetterSolitaire.exe.",
+                       w_err);
+        } else {
+            _snwprintf(w_msg, 512,
+                       L"Failed to load starting game. Please verify the games directory next to BetterSolitaire.exe.");
+        }
+        w_msg[511] = L'\0';
+        g_app.modal_depth++;
+        MessageBoxW(hwnd, w_msg, L"Startup Load Error", MB_OK | MB_ICONERROR);
+        g_app.modal_depth--;
+        rebuild_dynamic_menus(&g_app);
+        refresh_all_and_maybe_prompt(&g_app);
+    }
 
     HACCEL haccel = build_accelerators();
     MSG msg;

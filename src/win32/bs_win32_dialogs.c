@@ -66,7 +66,15 @@ static void run_modal_loop(HWND dlg, HWND owner, bool *done_flag) {
     UpdateWindow(dlg);
 
     MSG msg;
-    while (!(*done_flag) && GetMessageW(&msg, NULL, 0, 0) > 0) {
+    while (!(*done_flag)) {
+        BOOL gm = GetMessageW(&msg, NULL, 0, 0);
+        if (gm == 0) {
+            PostQuitMessage((int)msg.wParam);
+            break;
+        }
+        if (gm < 0) {
+            break;
+        }
         if (!IsDialogMessageW(dlg, &msg)) {
             TranslateMessage(&msg);
             DispatchMessageW(&msg);
@@ -276,7 +284,7 @@ static LRESULT CALLBACK select_game_proc(HWND hwnd, UINT msg, WPARAM wParam, LPA
         case WM_NCCREATE: {
             CREATESTRUCTW *cs = (CREATESTRUCTW *)lParam;
             SetWindowLongPtrW(hwnd, GWLP_USERDATA, (LONG_PTR)cs->lpCreateParams);
-            return TRUE;
+            return DefWindowProcW(hwnd, msg, wParam, lParam);
         }
         case WM_COMMAND: {
             if (!st) break;
@@ -464,29 +472,53 @@ typedef struct {
     bool done;
 } seed_dlg_state_t;
 
+static bool parse_strict_u64_seed(const wchar_t *s, uint64_t *out) {
+    if (!s || s[0] == L'\0' || !out) return false;
+    uint64_t val = 0u;
+    for (size_t i = 0; s[i] != L'\0'; ++i) {
+        wchar_t ch = s[i];
+        if (ch < L'0' || ch > L'9') {
+            return false;
+        }
+        uint64_t digit = (uint64_t)(ch - L'0');
+        if (val > (UINT64_MAX - digit) / 10u) {
+            return false;
+        }
+        val = val * 10u + digit;
+    }
+    if (val == 0u) {
+        return false;
+    }
+    *out = val;
+    return true;
+}
+
 static LRESULT CALLBACK seed_dlg_proc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
     seed_dlg_state_t *st = (seed_dlg_state_t *)GetWindowLongPtrW(hwnd, GWLP_USERDATA);
     switch (msg) {
         case WM_NCCREATE: {
             CREATESTRUCTW *cs = (CREATESTRUCTW *)lParam;
             SetWindowLongPtrW(hwnd, GWLP_USERDATA, (LONG_PTR)cs->lpCreateParams);
-            return TRUE;
+            return DefWindowProcW(hwnd, msg, wParam, lParam);
         }
         case WM_COMMAND: {
             if (!st) break;
             int id = LOWORD(wParam);
             if (id == IDOK) {
-                wchar_t buf[64] = {0};
-                GetWindowTextW(st->edit, buf, 64);
-                wchar_t *end = NULL;
-                unsigned long long v = wcstoull(buf, &end, 10);
-                if (end == buf || *end != L'\0' || v == 0ULL) {
-                    MessageBoxW(hwnd, L"Please enter a positive integer seed (>= 1).",
+                wchar_t buf[128] = {0};
+                int text_len = GetWindowTextLengthW(st->edit);
+                uint64_t v = 0u;
+                if (text_len <= 0 || text_len >= (int)(sizeof(buf) / sizeof(buf[0])) ||
+                    GetWindowTextW(st->edit, buf, (int)(sizeof(buf) / sizeof(buf[0]))) <= 0 ||
+                    !parse_strict_u64_seed(buf, &v)) {
+                    MessageBoxW(hwnd,
+                                L"Please enter a positive base-10 integer seed (1 to 18446744073709551615).",
                                 L"Invalid Seed", MB_OK | MB_ICONWARNING);
                     SetFocus(st->edit);
+                    SendMessageW(st->edit, EM_SETSEL, 0, -1);
                     return 0;
                 }
-                st->seed = (uint64_t)v;
+                st->seed = v;
                 st->accepted = true;
                 st->done = true;
                 return 0;
@@ -672,7 +704,7 @@ static LRESULT CALLBACK stats_dlg_proc(HWND hwnd, UINT msg, WPARAM wParam, LPARA
         case WM_NCCREATE: {
             CREATESTRUCTW *cs = (CREATESTRUCTW *)lParam;
             SetWindowLongPtrW(hwnd, GWLP_USERDATA, (LONG_PTR)cs->lpCreateParams);
-            return TRUE;
+            return DefWindowProcW(hwnd, msg, wParam, lParam);
         }
         case WM_COMMAND: {
             if (!st) break;
@@ -818,7 +850,7 @@ static LRESULT CALLBACK outcome_dlg_proc(HWND hwnd, UINT msg, WPARAM wParam, LPA
         case WM_NCCREATE: {
             CREATESTRUCTW *cs = (CREATESTRUCTW *)lParam;
             SetWindowLongPtrW(hwnd, GWLP_USERDATA, (LONG_PTR)cs->lpCreateParams);
-            return TRUE;
+            return DefWindowProcW(hwnd, msg, wParam, lParam);
         }
         case WM_COMMAND: {
             if (!st) break;

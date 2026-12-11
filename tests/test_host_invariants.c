@@ -5,10 +5,15 @@
 #include "bs_engine_internal.h"
 
 #include <assert.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <limits.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
+#include <sys/wait.h>
+#include <time.h>
 #include <unistd.h>
 
 #ifndef BS_ENABLE_GUILE
@@ -21,7 +26,7 @@
 
 static int g_tests_run = 0;
 static int g_tests_failed = 0;
-static char g_tmp_dir[512];
+static char g_tmp_dir[2048];
 
 #define ASSERT_TRUE(cond) do { \
     if (!(cond)) { \
@@ -53,20 +58,24 @@ static char g_tmp_dir[512];
     } \
 } while (0)
 
-static void write_fixture(const char *name, const char *content) {
-    char path[768];
-    snprintf(path, sizeof(path), "%s/%s.scm", g_tmp_dir, name);
+static void write_text_file(const char *path, const char *content) {
     FILE *f = fopen(path, "wb");
     assert(f != NULL);
     fwrite(content, 1, strlen(content), f);
     fclose(f);
 }
 
-static void copy_api_to_tmpdir(void) {
-    char src_path[768];
-    char dst_path[768];
+static void write_fixture(const char *name, const char *content) {
+    char path[2560];
+    snprintf(path, sizeof(path), "%s/%s.scm", g_tmp_dir, name);
+    write_text_file(path, content);
+}
+
+static void copy_api_to_dir(const char *dst_dir) {
+    char src_path[2560];
+    char dst_path[2560];
     snprintf(src_path, sizeof(src_path), "%s/api.scm", UPSTREAM_GAMES_DIR);
-    snprintf(dst_path, sizeof(dst_path), "%s/api.scm", g_tmp_dir);
+    snprintf(dst_path, sizeof(dst_path), "%s/api.scm", dst_dir);
     size_t len = 0;
     char *data = bs_read_text_file(src_path, &len);
     assert(data != NULL);
@@ -77,11 +86,15 @@ static void copy_api_to_tmpdir(void) {
     free(data);
 }
 
+static void copy_api_to_tmpdir(void) {
+    copy_api_to_dir(g_tmp_dir);
+}
+
 static void cleanup_tmpdir(void) {
     if (g_tmp_dir[0] == '\0') {
         return;
     }
-    char cmd[768];
+    char cmd[2560];
     snprintf(cmd, sizeof(cmd), "rm -rf \"%s\"", g_tmp_dir);
     (void)system(cmd);
 }
@@ -247,6 +260,27 @@ static void test_deal_and_validation_backend(bs_backend_t backend) {
         "(define (f . _) #f)\n"
         "(set-lambda f f f f f f f f f f)\n");
 
+    write_fixture("t_broken_no_set_lambda",
+        "(use-modules (aisleriot interface) (aisleriot api))\n"
+        "(define (new-game) (initialize-playing-area) (list 2 2))\n");
+
+    write_fixture("t_broken_nonproc_mandatory",
+        "(use-modules (aisleriot interface) (aisleriot api))\n"
+        "(define (f . _) #f)\n"
+        "(set-lambda 42 f f f f f f f f f f)\n");
+
+    write_fixture("t_nil_check",
+        "(use-modules (aisleriot interface) (aisleriot api))\n"
+        "(define (new-game)\n"
+        "  (initialize-playing-area)\n"
+        "  (set-statusbar-message\n"
+        "    (if (and (nil? #f) (nil? '()) (not (nil? #t)) (not (nil? 0)) (not (nil? '(1))))\n"
+        "        \"nil-ok\" \"nil-bad\"))\n"
+        "  (add-normal-slot '() 'tableau)\n"
+        "  (list 2 2))\n"
+        "(define (f . _) #f)\n"
+        "(set-lambda new-game f f f f (lambda () #t) f f f f f)\n");
+
     write_fixture("t_broken_droppable",
         "(use-modules (aisleriot interface) (aisleriot api))\n"
         "(define (f . _) #f)\n"
@@ -274,6 +308,19 @@ static void test_deal_and_validation_backend(bs_backend_t backend) {
     ASSERT_EQ_INT(bs_engine_load_game(eng, "t_broken_missing"), BS_ERR_SCHEME);
     ASSERT_EQ_INT(bs_engine_get_state(eng), BS_STATE_UNINITIALISED);
     ASSERT_TRUE(strlen(bs_engine_get_last_error(eng)) > 0);
+
+    ASSERT_EQ_INT(bs_engine_load_game(eng, "t_broken_no_set_lambda"), BS_ERR_SCHEME);
+    ASSERT_EQ_INT(bs_engine_get_state(eng), BS_STATE_UNINITIALISED);
+    ASSERT_TRUE(strlen(bs_engine_get_last_error(eng)) > 0);
+
+    ASSERT_EQ_INT(bs_engine_load_game(eng, "t_broken_nonproc_mandatory"), BS_ERR_SCHEME);
+    ASSERT_EQ_INT(bs_engine_get_state(eng), BS_STATE_UNINITIALISED);
+    ASSERT_TRUE(strlen(bs_engine_get_last_error(eng)) > 0);
+
+    /* nil? Guile/s7 parity check (#f and '() are nil; #t, 0, '(1) are not) */
+    ASSERT_EQ_INT(bs_engine_load_game(eng, "t_nil_check"), BS_OK);
+    ASSERT_EQ_INT(bs_engine_new_game(eng, 1), BS_OK);
+    ASSERT_EQ_STR(bs_engine_get_statusbar(eng), "nil-ok");
 
     ASSERT_EQ_INT(bs_engine_load_game(eng, "t_broken_droppable"), BS_ERR_SCHEME);
     ASSERT_EQ_INT(bs_engine_get_state(eng), BS_STATE_UNINITIALISED);
@@ -678,10 +725,13 @@ static void test_restart_options_passive_backend(bs_backend_t backend) {
         }
         redeal_seed++;
     }
-    ASSERT_TRUE(atoi(bs_engine_get_statusbar(eng)) > 1);
+    int attempts_before = atoi(bs_engine_get_statusbar(eng));
+    ASSERT_TRUE(attempts_before > 1);
     const char *accepted_score = bs_strdup(bs_engine_get_score(eng));
-    /* Reset attempts counter via reload? No, restart_game runs on same loaded game; check score matches exact accepted deal! */
+    /* restart_game runs on same loaded game; must invoke (new-game) exactly 1 time and match accepted deal */
     ASSERT_EQ_INT(bs_engine_restart_game(eng), BS_OK);
+    int attempts_after = atoi(bs_engine_get_statusbar(eng));
+    ASSERT_EQ_INT(attempts_after, attempts_before + 1);
     ASSERT_EQ_STR(bs_engine_get_score(eng), accepted_score);
     free((void *)accepted_score);
     bs_engine_destroy(eng);
@@ -736,9 +786,156 @@ static void test_restart_options_passive_backend(bs_backend_t backend) {
 /* --- 7b. Guile stale-.go isolation test --- */
 
 #if BS_ENABLE_GUILE
-static void test_guile_stale_go_ignored(void) {
+static bool mkdir_p(const char *dir) {
+    char tmp[4096];
+    int n = snprintf(tmp, sizeof(tmp), "%s", dir);
+    if (n <= 0 || (size_t)n >= sizeof(tmp)) {
+        return false;
+    }
+    for (char *p = tmp + 1; *p; ++p) {
+        if (*p == '/') {
+            *p = '\0';
+            if (mkdir(tmp, 0755) != 0 && errno != EEXIST) {
+                return false;
+            }
+            *p = '/';
+        }
+    }
+    return mkdir(tmp, 0755) == 0 || errno == EEXIST;
+}
+
+static bool canonicalize_dir(const char *raw, char *out, size_t out_cap) {
+    char *canon = realpath(raw, NULL);
+    if (!canon) {
+        return false;
+    }
+    int n = snprintf(out, out_cap, "%s", canon);
+    free(canon);
+    return n > 0 && (size_t)n < out_cap;
+}
+
+static bool set_mtime_offset(const char *path, int offset_sec) {
+    struct timespec ts[2];
+    if (clock_gettime(CLOCK_REALTIME, &ts[0]) != 0) {
+        return false;
+    }
+    ts[0].tv_sec += offset_sec;
+    ts[1] = ts[0];
+    return utimensat(AT_FDCWD, path, ts, 0) == 0;
+}
+
+static bool run_guile_expr(const char *expr, char *out_buf, size_t out_cap) {
+    if (out_buf && out_cap > 0) {
+        out_buf[0] = '\0';
+    }
+    int pfd[2] = {-1, -1};
+    if (out_buf && out_cap > 0 && pipe(pfd) != 0) {
+        return false;
+    }
+    pid_t pid = fork();
+    if (pid < 0) {
+        if (pfd[0] >= 0) {
+            close(pfd[0]);
+            close(pfd[1]);
+        }
+        return false;
+    }
+    if (pid == 0) {
+        setenv("GUILE_AUTO_COMPILE", "0", 1);
+        int devnull = open("/dev/null", O_WRONLY);
+        if (out_buf && out_cap > 0) {
+            dup2(pfd[1], STDOUT_FILENO);
+            close(pfd[0]);
+            close(pfd[1]);
+        } else if (devnull >= 0) {
+            dup2(devnull, STDOUT_FILENO);
+        }
+        if (devnull >= 0) {
+            dup2(devnull, STDERR_FILENO);
+            close(devnull);
+        }
+        execlp("guile", "guile", "--no-auto-compile", "-c", expr, (char *)NULL);
+        _exit(127);
+    }
+
+    if (out_buf && out_cap > 0) {
+        close(pfd[1]);
+        size_t total = 0;
+        while (total + 1 < out_cap) {
+            ssize_t r = read(pfd[0], out_buf + total, out_cap - 1 - total);
+            if (r <= 0) {
+                break;
+            }
+            total += (size_t)r;
+        }
+        out_buf[total] = '\0';
+        close(pfd[0]);
+        while (total > 0 && (out_buf[total - 1] == '\n' || out_buf[total - 1] == '\r')) {
+            out_buf[--total] = '\0';
+        }
+    }
+
+    int status = 0;
+    if (waitpid(pid, &status, 0) < 0) {
+        return false;
+    }
+    return WIFEXITED(status) && WEXITSTATUS(status) == 0;
+}
+
+static int run_stale_go_child(const char *stale_dir, const char *cache_dir) {
+    /* Set XDG_CACHE_HOME BEFORE bs_engine_create() triggers scm_init_guile() */
+    if (setenv("XDG_CACHE_HOME", cache_dir, 1) != 0) {
+        fprintf(stderr, "child: setenv XDG_CACHE_HOME failed\n");
+        return 1;
+    }
+    char err[256];
+    bs_engine_t *eng = bs_engine_create(BS_BACKEND_GUILE, stale_dir, err, sizeof(err));
+    if (!eng) {
+        fprintf(stderr, "child: bs_engine_create failed: %s\n", err);
+        return 1;
+    }
+    if (bs_engine_load_game(eng, "stale_test") != BS_OK) {
+        fprintf(stderr, "child: load_game failed: %s\n", bs_engine_get_last_error(eng));
+        bs_engine_destroy(eng);
+        return 1;
+    }
+    if (bs_engine_new_game(eng, 1) != BS_OK) {
+        fprintf(stderr, "child: new_game failed: %s\n", bs_engine_get_last_error(eng));
+        bs_engine_destroy(eng);
+        return 1;
+    }
+    const char *score = bs_engine_get_score(eng);
+    int ok = (score && strcmp(score, "111") == 0);
+    if (!ok) {
+        fprintf(stderr, "child: expected score \"111\", got \"%s\"\n", score ? score : "(null)");
+    }
+    bs_engine_destroy(eng);
+    return ok ? 0 : 1;
+}
+
+static void test_guile_stale_go_ignored(const char *self_exe) {
     g_tests_run++;
-    write_fixture("stale_test",
+
+    char env_root[2560];
+    char raw_stale[2560];
+    char raw_cache[2560];
+    char stale_dir[2560];
+    char cache_dir[2560];
+    snprintf(env_root, sizeof(env_root), "%s/stale_go_env", g_tmp_dir);
+    snprintf(raw_stale, sizeof(raw_stale), "%s/games", env_root);
+    snprintf(raw_cache, sizeof(raw_cache), "%s/xdg_cache", env_root);
+    ASSERT_TRUE(mkdir_p(raw_stale));
+    ASSERT_TRUE(mkdir_p(raw_cache));
+    ASSERT_TRUE(canonicalize_dir(raw_stale, stale_dir, sizeof(stale_dir)));
+    ASSERT_TRUE(canonicalize_dir(raw_cache, cache_dir, sizeof(cache_dir)));
+
+    /* Write real api.scm and stale_test.scm (real source score = 111) */
+    copy_api_to_dir(stale_dir);
+    char api_scm[3072];
+    char stale_scm[3072];
+    snprintf(api_scm, sizeof(api_scm), "%s/api.scm", stale_dir);
+    snprintf(stale_scm, sizeof(stale_scm), "%s/stale_test.scm", stale_dir);
+    write_text_file(stale_scm,
         "(use-modules (aisleriot interface) (aisleriot api))\n"
         "(define (new-game) (initialize-playing-area) (set-score! 111) (add-normal-slot '() 'tableau) (list 2 2))\n"
         "(define (button-pressed s c) #f)\n"
@@ -752,34 +949,101 @@ static void test_guile_stale_go_ignored(void) {
         "(define (apply-options o) #f)\n"
         "(define (timeout) #f)\n"
         "(set-lambda new-game button-pressed button-released button-clicked button-double-clicked game-over winning-game get-hint get-options apply-options timeout)\n");
+    ASSERT_TRUE(set_mtime_offset(api_scm, -5));
+    ASSERT_TRUE(set_mtime_offset(stale_scm, -5));
 
-    /* Compile a poisoned version into stale_test.go and stale_test.scm.go in tmp_dir */
-    char poisoned_scm[768];
-    char go1[768];
-    char go2[768];
-    snprintf(poisoned_scm, sizeof(poisoned_scm), "%s/poisoned_src.scm", g_tmp_dir);
-    snprintf(go1, sizeof(go1), "%s/stale_test.go", g_tmp_dir);
-    snprintf(go2, sizeof(go2), "%s/stale_test.scm.go", g_tmp_dir);
-    FILE *pf = fopen(poisoned_scm, "wb");
-    assert(pf != NULL);
-    fprintf(pf,
+    /* Query Guile's exact %compile-fallback-path under XDG_CACHE_HOME=cache_dir */
+    ASSERT_EQ_INT(setenv("XDG_CACHE_HOME", cache_dir, 1), 0);
+    char fallback_dir[2560];
+    ASSERT_TRUE(run_guile_expr("(display %compile-fallback-path)", fallback_dir, sizeof(fallback_dir)));
+    ASSERT_TRUE(strlen(fallback_dir) > strlen(cache_dir));
+    ASSERT_TRUE(strncmp(fallback_dir, cache_dir, strlen(cache_dir)) == 0);
+
+    char go_parent[4096];
+    char api_go[4096];
+    char stale_go[4096];
+    snprintf(go_parent, sizeof(go_parent), "%s%s", fallback_dir, stale_dir);
+    snprintf(api_go, sizeof(api_go), "%s%s.go", fallback_dir, api_scm);
+    snprintf(stale_go, sizeof(stale_go), "%s%s.go", fallback_dir, stale_scm);
+    ASSERT_TRUE(mkdir_p(go_parent));
+
+    /* Write & compile poisoned api.scm.go (score = 888) and poisoned stale_test.scm.go (score = 999) */
+    char poisoned_api[3072];
+    char poisoned_stale[3072];
+    snprintf(poisoned_api, sizeof(poisoned_api), "%s/poisoned_api.scm", env_root);
+    snprintf(poisoned_stale, sizeof(poisoned_stale), "%s/poisoned_stale.scm", env_root);
+    write_text_file(poisoned_api,
+        "(define (initialize-playing-area) (reset-surface))\n"
+        "(define (add-normal-slot cards type) (add-slot (list 0 cards (list 'normal (list 0 0)) type)))\n"
+        "(define (set-score! value) (update-score \"888\"))\n");
+    write_text_file(poisoned_stale,
         "(define (new-game) (initialize-playing-area) (set-score! 999) (add-normal-slot '() 'tableau) (list 2 2))\n"
         "(define (f . _) #f)\n"
         "(set-lambda new-game f f f f (lambda () #t) f f f f f)\n");
-    fclose(pf);
 
-    char cmd[2048];
-    snprintf(cmd, sizeof(cmd),
-             "GUILE_AUTO_COMPILE=0 guile -c '(use-modules (system base compile)) "
-             "(compile-file \"%s\" #:output-file \"%s\")' >/dev/null 2>&1 && cp \"%s\" \"%s\"",
-             poisoned_scm, go1, go1, go2);
-    int rc = system(cmd);
-    ASSERT_EQ_INT(rc, 0);
+    char compile_expr[8192];
+    snprintf(compile_expr, sizeof(compile_expr),
+             "(use-modules (system base compile)) "
+             "(compile-file \"%s\" #:output-file \"%s\") "
+             "(compile-file \"%s\" #:output-file \"%s\")",
+             poisoned_api, api_go, poisoned_stale, stale_go);
+    ASSERT_TRUE(run_guile_expr(compile_expr, NULL, 0));
 
-    setenv("GUILE_LOAD_COMPILED_PATH", g_tmp_dir, 1);
+    struct stat st_buf;
+    ASSERT_EQ_INT(stat(api_go, &st_buf), 0);
+    ASSERT_EQ_INT(stat(stale_go, &st_buf), 0);
+    ASSERT_TRUE(set_mtime_offset(api_go, 5));
+    ASSERT_TRUE(set_mtime_offset(stale_go, 5));
 
+    /* Positive control: Guile's load-in-vicinity with active %compile-fallback-path DOES load both poisoned .go files */
+    char pos_buf[128];
+    char pos_expr[4096];
+    snprintf(pos_expr, sizeof(pos_expr),
+             "(define recorded-score #f) "
+             "(define (initialize-playing-area) #f) "
+             "(define (add-normal-slot . _) #f) "
+             "(define (set-score! v) (set! recorded-score v)) "
+             "(define (set-lambda . _) #f) "
+             "(load-in-vicinity \"%s\" \"stale_test.scm\") "
+             "(new-game) "
+             "(display recorded-score)",
+             stale_dir);
+    ASSERT_TRUE(run_guile_expr(pos_expr, pos_buf, sizeof(pos_buf)));
+    ASSERT_EQ_STR(pos_buf, "999");
+
+    snprintf(pos_expr, sizeof(pos_expr),
+             "(define recorded-score #f) "
+             "(define (reset-surface) #f) "
+             "(define (add-slot . _) #f) "
+             "(define (update-score s) (set! recorded-score s)) "
+             "(load-in-vicinity \"%s\" \"api.scm\") "
+             "(set-score! 111) "
+             "(display recorded-score)",
+             stale_dir);
+    ASSERT_TRUE(run_guile_expr(pos_expr, pos_buf, sizeof(pos_buf)));
+    ASSERT_EQ_STR(pos_buf, "888");
+
+    /* Negative control: clean child process with XDG_CACHE_HOME set BEFORE scm_init_guile() ignores both poisoned .go files */
+    pid_t cpid = fork();
+    ASSERT_TRUE(cpid >= 0);
+    if (cpid == 0) {
+        char *child_argv[5];
+        child_argv[0] = (char *)(uintptr_t)self_exe;
+        child_argv[1] = (char *)(uintptr_t)"--test-stale-go";
+        child_argv[2] = stale_dir;
+        child_argv[3] = cache_dir;
+        child_argv[4] = NULL;
+        execvp(self_exe, child_argv);
+        _exit(127);
+    }
+    int cstatus = 0;
+    ASSERT_TRUE(waitpid(cpid, &cstatus, 0) == cpid);
+    ASSERT_TRUE(WIFEXITED(cstatus));
+    ASSERT_EQ_INT(WEXITSTATUS(cstatus), 0);
+
+    /* Also verify reusing an already-initialized Guile backend engine ignores both poisoned .go files */
     char err[256];
-    bs_engine_t *eng = bs_engine_create(BS_BACKEND_GUILE, g_tmp_dir, err, sizeof(err));
+    bs_engine_t *eng = bs_engine_create(BS_BACKEND_GUILE, stale_dir, err, sizeof(err));
     ASSERT_TRUE(eng != NULL);
     ASSERT_EQ_INT(bs_engine_load_game(eng, "stale_test"), BS_OK);
     ASSERT_EQ_INT(bs_engine_new_game(eng, 1), BS_OK);
@@ -797,19 +1061,47 @@ static void run_backend_suite(bs_backend_t backend) {
     test_restart_options_passive_backend(backend);
 }
 
-int main(void) {
-    snprintf(g_tmp_dir, sizeof(g_tmp_dir), "/tmp/bs_inv_XXXXXX");
-    if (!mkdtemp(g_tmp_dir)) {
+int main(int argc, char **argv) {
+#if BS_ENABLE_GUILE
+    if (argc == 4 && strcmp(argv[1], "--test-stale-go") == 0) {
+        return run_stale_go_child(argv[2], argv[3]);
+    }
+#else
+    (void)argc;
+    (void)argv;
+#endif
+
+    char raw_tmp[512];
+    snprintf(raw_tmp, sizeof(raw_tmp), "/tmp/bs_inv_XXXXXX");
+    if (!mkdtemp(raw_tmp)) {
         perror("mkdtemp");
         return 1;
     }
+    char *canon = realpath(raw_tmp, NULL);
+    if (!canon || strlen(canon) >= sizeof(g_tmp_dir)) {
+        perror("realpath");
+        free(canon);
+        return 1;
+    }
+    snprintf(g_tmp_dir, sizeof(g_tmp_dir), "%s", canon);
+    free(canon);
+
+    char main_cache[2560];
+    snprintf(main_cache, sizeof(main_cache), "%s/xdg_cache_main", g_tmp_dir);
+    if (mkdir(main_cache, 0755) != 0) {
+        perror("mkdir");
+        cleanup_tmpdir();
+        return 1;
+    }
+    setenv("XDG_CACHE_HOME", main_cache, 1);
+
     copy_api_to_tmpdir();
 
     test_card_encoding_and_negative_self_test();
     run_backend_suite(BS_BACKEND_S7);
 #if BS_ENABLE_GUILE
     run_backend_suite(BS_BACKEND_GUILE);
-    test_guile_stale_go_ignored();
+    test_guile_stale_go_ignored(argv[0]);
 #endif
 
     cleanup_tmpdir();

@@ -35,7 +35,7 @@
 (define (1+ x) (+ x 1))
 (define (1- x) (- x 1))
 (define (integer-expt base power) (expt base power))
-(define (nil? x) (null? x))
+(define (nil? x) (or (null? x) (not x)))
 
 ;; Guile value-returning and-map / or-map (also used for SRFI-1 every / any)
 (define (and-map proc lst . rest)

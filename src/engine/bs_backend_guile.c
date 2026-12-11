@@ -655,6 +655,7 @@ static bs_status_t guile_load_game(bs_engine_t *engine, const char *game_path, c
         "  (module-use! m (resolve-interface '(bs internal)))"
         "  (module-use! m (resolve-interface '(ice-9 format)))"
         "  (module-use! m (resolve-interface '(ice-9 i18n)))"
+        "  (module-use! m (resolve-interface '(ice-9 copy-tree)))"
         "  (eval '(begin"
         "           (define-macro (define-module . _) #f)"
         "           (define-macro (letrec bindings . body)"
@@ -1109,7 +1110,7 @@ bool bs_backend_guile_init(bs_engine_t *engine, char *err_buf, size_t err_cap) {
         scm_c_define_module("aisleriot interface", register_aisleriot_interface, NULL);
         scm_c_define_module("bs internal", register_bs_helpers, NULL);
         /* Preload Guile's standard modules before clearing %load-compiled-path */
-        scm_c_eval_string("(use-modules (ice-9 format) (ice-9 i18n) (srfi srfi-1))");
+        scm_c_eval_string("(use-modules (ice-9 format) (ice-9 i18n) (ice-9 copy-tree) (srfi srfi-1))");
         scm_c_eval_string("(set! %load-compiled-path '())");
         scm_c_eval_string("(set! %compile-fallback-path #f)");
         g_guile_global_inited = true;

@@ -1390,7 +1390,7 @@ static void sb_append_double(bs_strbuf_t *sb, double v) {
     if (v == 0.0) {
         v = 0.0; /* normalize -0.0 */
     }
-    sb_appendf(sb, "%.15g", v);
+    sb_appendf(sb, "%.17g", v);
 }
 
 static const char *state_name(bs_game_state_t st) {

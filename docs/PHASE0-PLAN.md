@@ -4,7 +4,7 @@
 **Supervisor:** Sol 6.2 High  
 **Implementation:** Gemini 4 Hydrogen High (via Pi on Google AI Ultra)  
 **Independent Review:** Opus 5.5 High (via Claude CLI)  
-**Repository:** `/Users/lee/projects/bettersolitaire` (local macOS)
+**Repository:** BetterSolitaire (`main`)
 
 ---
 

@@ -1,5 +1,6 @@
-BetterSolitaire for Linux (Devuan / The Lunduke Operating System, x86_64)
-=========================================================================
+BetterSolitaire for Linux (The Lunduke Computer Operating System / Devuan, x86_64)
+==================================================================================
+(Unofficial community build targeting The Lunduke Computer Operating System & Devuan.)
 
 Quick Start (Portable x86_64 Tarball)
 -------------------------------------
@@ -70,8 +71,11 @@ Menu Shortcuts:
 
 Licensing & Attribution
 -----------------------
-- Game rules (91 games) are derived from GNOME AisleRiot (GPL-3.0-or-later).
+- Original BetterSolitaire code, 90's UI, 8x16 bitmap font, and pure-C PNG codec:
+  Apache License 2.0 (see LICENSE and LICENSE-APACHE in the source repository).
+- Unmodified game rules (91 games) from GNOME AisleRiot: GPL-3.0-or-later.
 - Embedded Scheme runtime: s7 (0BSD).
+- Combined distributed application: GPL-3.0-or-later.
 - Card decks: Anglo Poker, Simplistic, Tango Nuevo, Minimum, Minimum Dark,
   Neoclassical, and Neoclassical (4-Color).
 See the Licenses/ directory for complete license texts and attributions.

@@ -4,7 +4,7 @@
 **Supervisor:** Sol 6.2 High (`APPROVED_WITH_AMENDMENTS` — all 6 amendments incorporated below)  
 **Implementation:** Gemini 4 Hydrogen High (`agy --model gemini-4-hydrogen-high`)  
 **Independent Review:** Opus 5.5 High (`claude`)  
-**Repository:** `/Users/lee/projects/bettersolitaire` (base: `main` post-Phase 0 `525636b`)
+**Repository:** BetterSolitaire (base: `main` post-Phase 0 `525636b`)
 
 ---
 

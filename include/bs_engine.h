@@ -110,6 +110,7 @@ typedef struct {
 
 typedef struct bs_engine bs_engine_t;
 
+/* games_dir is a UTF-8 directory path containing AisleRiot .scm scripts. */
 bs_engine_t *bs_engine_create(bs_backend_t backend, const char *games_dir, char *err_buf, size_t err_cap);
 void bs_engine_destroy(bs_engine_t *engine);
 

@@ -24,7 +24,11 @@ APP_RES := $(APP_BUNDLE)/Contents/Resources
 DECK_STAMP := $(BUILD_DIR)/decks/.stamp
 ICON_FILE := $(BUILD_DIR)/AppIcon.icns
 
-.PHONY: all clean decks test-layout app test-app test-invariants test-oracle test-asan test-leaks test-gc-stress test-win32-pe test-manifest test-all
+WIN32_DIST := $(BUILD_DIR)/win32-dist/BetterSolitaire
+WIN32_ZIP := $(BUILD_DIR)/BetterSolitaire-win64.zip
+WIN32_ICO := $(BUILD_DIR)/BetterSolitaire.ico
+
+.PHONY: all clean decks test-layout app test-app test-invariants test-oracle test-asan test-leaks test-gc-stress test-win32-pe test-manifest test-all win32 test-win32-core test-win32
 
 all: $(BUILD_DIR)/libbettersolitaire.a $(BUILD_DIR)/test_host_invariants $(BUILD_DIR)/bs_oracle_runner
 
@@ -114,7 +118,7 @@ $(WIN32_DIR)/bs_engine.o: src/engine/bs_engine.c include/bs_engine.h src/engine/
 	$(WIN32_CC) $(CFLAGS_PROJECT) -c $< -o $@
 
 $(WIN32_DIR)/bs_backend_s7.o: src/engine/bs_backend_s7.c include/bs_engine.h src/engine/bs_engine_internal.h $(SHIM_HDR) third_party/s7/s7.h | $(WIN32_DIR)
-	$(WIN32_CC) $(CFLAGS_PROJECT) -Ithird_party/s7 -I$(BUILD_DIR) -DBS_HAVE_EMBEDDED_SHIM=1 -c $< -o $@
+	$(WIN32_CC) $(CFLAGS_PROJECT) -Ithird_party/s7 -I$(BUILD_DIR) -DBS_HAVE_EMBEDDED_SHIM=1 -DBS_FORCE_EMBEDDED_SHIM=1 -c $< -o $@
 
 $(WIN32_DIR)/bs_backend_guile_stub.o: src/engine/bs_backend_guile.c include/bs_engine.h src/engine/bs_engine_internal.h | $(WIN32_DIR)
 	$(WIN32_CC) $(CFLAGS_PROJECT) -DBS_ENABLE_GUILE=0 -c $< -o $@
@@ -244,6 +248,102 @@ test-app: app
 	@test -s $(BUILD_DIR)/smoke/klondike_4color.png
 	@test -s $(BUILD_DIR)/smoke/freecell_dark.png
 	@echo "ALL APP BUNDLE CHECKS PASSED"
+
+# Phase 3: Shared Win32 Controller Core + Native Win32/GDI+ Frontend
+$(BUILD_DIR)/bs_controller_core.o: src/ui_core/bs_controller_core.c include/bs_controller_core.h include/bs_layout.h include/bs_catalog.h include/bs_engine.h | $(BUILD_DIR)
+	$(CC) $(CFLAGS_PROJECT) -c $< -o $@
+
+$(BUILD_DIR)/test_win32_core: tests/test_win32_core.c $(BUILD_DIR)/bs_controller_core.o $(BUILD_DIR)/bs_layout.o $(BUILD_DIR)/bs_catalog.o $(APP_OBJ_DIR)/bs_backend_s7.o $(BUILD_DIR)/bs_rng.o $(BUILD_DIR)/bs_engine.o $(BUILD_DIR)/bs_backend_guile_stub.o $(BUILD_DIR)/s7.o
+	$(CC) $(CFLAGS_PROJECT) -I$(BUILD_DIR) -DBS_FORCE_EMBEDDED_SHIM=1 -DUPSTREAM_GAMES_DIR=\"$(CURDIR)/upstream/aisleriot/games\" $^ -lm -o $@
+
+$(ASAN_DIR)/test_win32_core: tests/test_win32_core.c src/ui_core/bs_controller_core.c src/ui_core/bs_layout.c src/ui_core/bs_catalog.c src/engine/bs_rng.c src/engine/bs_engine.c src/engine/bs_backend_s7.c src/engine/bs_backend_guile.c $(ASAN_DIR)/s7.o $(SHIM_HDR) $(CATALOG_HDR) | $(ASAN_DIR)
+	$(CC) -std=c11 -Wall -Wextra -Werror $(ASAN_FLAGS) -Iinclude -Isrc/engine -Ithird_party/s7 -I$(BUILD_DIR) -DBS_ENABLE_GUILE=0 -DBS_HAVE_EMBEDDED_SHIM=1 -DBS_FORCE_EMBEDDED_SHIM=1 -DUPSTREAM_GAMES_DIR=\"$(CURDIR)/upstream/aisleriot/games\" tests/test_win32_core.c src/ui_core/bs_controller_core.c src/ui_core/bs_layout.c src/ui_core/bs_catalog.c src/engine/bs_rng.c src/engine/bs_engine.c src/engine/bs_backend_s7.c src/engine/bs_backend_guile.c $(ASAN_DIR)/s7.o -lm -o $@
+
+test-win32-core: $(BUILD_DIR)/test_win32_core $(ASAN_DIR)/test_win32_core
+	./$(BUILD_DIR)/test_win32_core
+	./$(ASAN_DIR)/test_win32_core
+
+$(WIN32_DIR)/bs_catalog.o: src/ui_core/bs_catalog.c include/bs_catalog.h $(CATALOG_HDR) | $(WIN32_DIR)
+	$(WIN32_CC) $(CFLAGS_PROJECT) -I$(BUILD_DIR) -c $< -o $@
+
+$(WIN32_DIR)/bs_layout.o: src/ui_core/bs_layout.c include/bs_layout.h include/bs_engine.h | $(WIN32_DIR)
+	$(WIN32_CC) $(CFLAGS_PROJECT) -c $< -o $@
+
+$(WIN32_DIR)/bs_controller_core.o: src/ui_core/bs_controller_core.c include/bs_controller_core.h include/bs_layout.h include/bs_catalog.h include/bs_engine.h | $(WIN32_DIR)
+	$(WIN32_CC) $(CFLAGS_PROJECT) -c $< -o $@
+
+$(WIN32_DIR)/bs_win32_decks.o: src/win32/bs_win32_decks.c src/win32/bs_win32_decks.h include/bs_engine.h | $(WIN32_DIR)
+	$(WIN32_CC) $(CFLAGS_PROJECT) -c $< -o $@
+
+$(WIN32_DIR)/bs_win32_dialogs.o: src/win32/bs_win32_dialogs.c src/win32/bs_win32_dialogs.h include/bs_controller_core.h include/bs_catalog.h | $(WIN32_DIR)
+	$(WIN32_CC) $(CFLAGS_PROJECT) -c $< -o $@
+
+$(WIN32_DIR)/bs_win32_main.o: src/win32/bs_win32_main.c src/win32/bs_win32_decks.h src/win32/bs_win32_dialogs.h include/bs_controller_core.h include/bs_catalog.h | $(WIN32_DIR)
+	$(WIN32_CC) $(CFLAGS_PROJECT) -c $< -o $@
+
+$(WIN32_DIR)/BetterSolitaire.exe: $(WIN32_DIR)/bs_win32_main.o $(WIN32_DIR)/bs_win32_dialogs.o $(WIN32_DIR)/bs_win32_decks.o $(WIN32_DIR)/bs_controller_core.o $(WIN32_DIR)/bs_layout.o $(WIN32_DIR)/bs_catalog.o $(WIN32_DIR)/libbettersolitaire.a
+	$(WIN32_CC) $(CFLAGS_PROJECT) $^ -lgdi32 -luser32 -lcomctl32 -lgdiplus -lshell32 -lole32 -lm -Wl,--subsystem,windows -o $@
+
+$(WIN32_ICO): $(DECK_STAMP) scripts/build_win32_ico.py
+	$(PYTHON) scripts/build_win32_ico.py --spade-ace $(BUILD_DIR)/decks/anglo_poker/spade_1.png --out-ico $@
+
+win32: $(WIN32_DIR)/BetterSolitaire.exe $(WIN32_ICO) $(DECK_STAMP) scripts/gen_catalog.py src/win32/README-WINDOWS.txt
+	@rm -rf $(WIN32_DIST) $(WIN32_ZIP)
+	@mkdir -p $(WIN32_DIST)/games $(WIN32_DIST)/decks $(WIN32_DIST)/Licenses
+	@cp $(WIN32_DIR)/BetterSolitaire.exe $(WIN32_DIST)/BetterSolitaire.exe
+	@cp $(WIN32_ICO) $(WIN32_DIST)/BetterSolitaire.ico
+	@cp src/win32/README-WINDOWS.txt $(WIN32_DIST)/README-WINDOWS.txt
+	@cp upstream/aisleriot/games/api.scm $(WIN32_DIST)/games/
+	@for g in $$($(PYTHON) scripts/gen_catalog.py --list); do cp "upstream/aisleriot/games/$${g}.scm" "$(WIN32_DIST)/games/"; done
+	@for d in anglo_poker simplistic tango_nuevo minimum minimum_dark neoclassical neoclassical_4_color; do \
+		mkdir -p "$(WIN32_DIST)/decks/$${d}"; \
+		cp $(BUILD_DIR)/decks/$${d}/*.png "$(WIN32_DIST)/decks/$${d}/"; \
+		rm -f "$(WIN32_DIST)/decks/$${d}/contact_sheet.png"; \
+		cp $(BUILD_DIR)/decks/$${d}/deck.json "$(WIN32_DIST)/decks/$${d}/"; \
+	done
+	@cp LICENSE $(WIN32_DIST)/Licenses/LICENSE
+	@cp upstream/aisleriot/AUTHORS $(WIN32_DIST)/Licenses/AUTHORS
+	@cp upstream/aisleriot/COPYING.GPL3 $(WIN32_DIST)/Licenses/COPYING.GPL3
+	@cp upstream/aisleriot/COPYING.LGPL3 $(WIN32_DIST)/Licenses/COPYING.LGPL3
+	@cp upstream/aisleriot/COPYING.CC0 $(WIN32_DIST)/Licenses/COPYING.CC0
+	@cp upstream/aisleriot/COPYING.CC-BY-4.0 $(WIN32_DIST)/Licenses/COPYING.CC-BY-4.0
+	@cp upstream/aisleriot/COPYING.OFL1.1 $(WIN32_DIST)/Licenses/COPYING.OFL1.1
+	@cp upstream/aisleriot/COPYING.README $(WIN32_DIST)/Licenses/COPYING.README
+	@cp upstream/aisleriot/cards/README.anglo_poker $(WIN32_DIST)/Licenses/README.anglo_poker
+	@cp upstream/aisleriot/cards/README.simplistic $(WIN32_DIST)/Licenses/README.simplistic
+	@cp upstream/aisleriot/cards/README.tango_nuevo $(WIN32_DIST)/Licenses/README.tango_nuevo
+	@cp upstream/aisleriot/cards/README.minimum $(WIN32_DIST)/Licenses/README.minimum
+	@cp upstream/aisleriot/cards/README.neoclassical $(WIN32_DIST)/Licenses/README.neoclassical
+	@cp third_party/s7/LICENSE $(WIN32_DIST)/Licenses/s7-LICENSE
+	@$(PYTHON) -c 'import pathlib, zipfile, sys; root=pathlib.Path(sys.argv[1]); zpath=pathlib.Path(sys.argv[2]); files=sorted(p for p in root.rglob("*") if p.is_file()); zf=zipfile.ZipFile(zpath,"w",compression=zipfile.ZIP_DEFLATED); [zf.write(p, (pathlib.Path("BetterSolitaire")/p.relative_to(root)).as_posix()) for p in files]; zf.close(); print(f"WIN32 DIST & ZIP OK: {zpath} ({len(files)} files, {zpath.stat().st_size} bytes)")' $(WIN32_DIST) $(WIN32_ZIP)
+
+test-win32: win32
+	@echo "=== 1. PE32+ GUI / Imports / Delay-load / Path Leak Audit ==="
+	@$(PYTHON) tests/check_win32_pe.py --gui --checkout-dir $(CURDIR) $(WIN32_DIST)/BetterSolitaire.exe
+	@echo "=== 2. Verifying exact dist directory and ZIP member parity ==="
+	@$(PYTHON) -c 'import pathlib, subprocess, sys, zipfile; \
+dist=pathlib.Path(sys.argv[1]); zpath=pathlib.Path(sys.argv[2]); \
+dist_set={p.relative_to(dist).as_posix() for p in dist.rglob("*") if p.is_file()}; \
+zf=zipfile.ZipFile(zpath); \
+zip_raw=[n for n in zf.namelist() if not n.endswith("/")]; \
+assert len(zip_raw)==len(set(zip_raw)), "Duplicate ZIP entries"; \
+assert all(n.startswith("BetterSolitaire/") for n in zip_raw), "ZIP entries must live under BetterSolitaire/"; \
+zip_set={n[len("BetterSolitaire/"):] for n in zip_raw}; \
+assert dist_set==zip_set, f"Dist vs ZIP mismatch: {dist_set^zip_set}"; \
+games=subprocess.check_output([sys.executable,"scripts/gen_catalog.py","--list"],text=True).splitlines(); \
+assert len(games)==91; \
+decks=["anglo_poker","simplistic","tango_nuevo","minimum","minimum_dark","neoclassical","neoclassical_4_color"]; \
+suits=["club","diamond","heart","spade"]; \
+ranks=["1","2","3","4","5","6","7","8","9","10","jack","queen","king"]; \
+keys=[f"{s}_{r}" for s in suits for r in ranks]+["joker_black","joker_red","back"]; \
+licenses=["LICENSE","AUTHORS","COPYING.GPL3","COPYING.LGPL3","COPYING.CC0","COPYING.CC-BY-4.0","COPYING.OFL1.1","COPYING.README","README.anglo_poker","README.simplistic","README.tango_nuevo","README.minimum","README.neoclassical","s7-LICENSE"]; \
+expected={"BetterSolitaire.exe","BetterSolitaire.ico","README-WINDOWS.txt","games/api.scm"}; \
+expected|={f"games/{g}.scm" for g in games}; \
+expected|={f"decks/{d}/{k}.png" for d in decks for k in keys}; \
+expected|={f"decks/{d}/deck.json" for d in decks}; \
+expected|={f"Licenses/{l}" for l in licenses}; \
+assert dist_set==expected, f"Unexpected member set diff: {dist_set^expected}"; \
+print(f"WIN32 PACKAGE AUDIT PASSED: {len(expected)} exact files verified in dir & ZIP (92 .scm, 385 PNGs, 7 deck.json, 14 Licenses).")' $(WIN32_DIST) $(WIN32_ZIP)
 
 clean:
 	rm -rf $(BUILD_DIR)

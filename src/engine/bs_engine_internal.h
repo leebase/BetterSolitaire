@@ -4,6 +4,7 @@
 #include "bs_engine.h"
 
 #include <stdarg.h>
+#include <stdio.h>
 
 typedef uint32_t (*bs_rng_test_hook_fn)(void *ctx, uint32_t bound);
 
@@ -93,6 +94,7 @@ bool bs_backend_guile_init(bs_engine_t *engine, char *err_buf, size_t err_cap);
 char *bs_strdup(const char *s);
 void bs_engine_set_error(bs_engine_t *engine, const char *fmt, ...);
 bool bs_is_valid_utf8(const char *s);
+FILE *bs_fopen_utf8(const char *utf8_path, const char *mode);
 char *bs_read_text_file(const char *path, size_t *out_len);
 char *bs_path_join_scm(const char *dir, const char *name_or_file);
 

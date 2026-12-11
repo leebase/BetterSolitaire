@@ -1,5 +1,13 @@
 #include "bs_engine_internal.h"
 
+#ifdef _WIN32
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>
+#include <wchar.h>
+#endif
+
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -89,11 +97,47 @@ bool bs_is_valid_utf8(const char *s) {
     return true;
 }
 
+FILE *bs_fopen_utf8(const char *utf8_path, const char *mode) {
+    if (!utf8_path || !mode) {
+        return NULL;
+    }
+#ifdef _WIN32
+    int wlen = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, utf8_path, -1, NULL, 0);
+    if (wlen <= 0) {
+        return NULL;
+    }
+    wchar_t *wpath = (wchar_t *)malloc((size_t)wlen * sizeof(wchar_t));
+    if (!wpath) {
+        return NULL;
+    }
+    if (MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, utf8_path, -1, wpath, wlen) <= 0) {
+        free(wpath);
+        return NULL;
+    }
+    wchar_t wmode[16];
+    size_t mi = 0;
+    while (mode[mi] != '\0' && mi + 1u < sizeof(wmode) / sizeof(wmode[0])) {
+        wmode[mi] = (wchar_t)(unsigned char)mode[mi];
+        mi++;
+    }
+    if (mode[mi] != '\0') {
+        free(wpath);
+        return NULL;
+    }
+    wmode[mi] = L'\0';
+    FILE *f = _wfopen(wpath, wmode);
+    free(wpath);
+    return f;
+#else
+    return fopen(utf8_path, mode);
+#endif
+}
+
 char *bs_read_text_file(const char *path, size_t *out_len) {
     if (!path) {
         return NULL;
     }
-    FILE *f = fopen(path, "rb");
+    FILE *f = bs_fopen_utf8(path, "rb");
     if (!f) {
         return NULL;
     }
@@ -685,7 +729,7 @@ bs_status_t bs_engine_load_game(bs_engine_t *engine, const char *game_id) {
         return BS_ERR_IO;
     }
 
-    FILE *probe = fopen(path, "rb");
+    FILE *probe = bs_fopen_utf8(path, "rb");
     if (!probe) {
         bs_engine_set_error(engine, "Cannot open game script: %s", path);
         free(path);

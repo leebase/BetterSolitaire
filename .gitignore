@@ -1,0 +1,7 @@
+build/
+*.o
+*.a
+*.dylib
+*.exe
+*.dSYM/
+.DS_Store

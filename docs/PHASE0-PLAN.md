@@ -6,62 +6,87 @@
 **Independent Review:** Opus 5.5 High (via Claude CLI)  
 **Repository:** `/Users/lee/projects/bettersolitaire` (local macOS)
 
-## 1. Objective & Scope Discipline
-Build the platform-independent headless C11 solitaire engine (`libbettersolitaire`), establish **GNU Guile 3.0.12** as a **permanent regression oracle**, implement the portable **s7 Scheme** backend with its Guile compatibility shim, and execute an automated cross-backend differential verification suite across all **91 playable upstream AisleRiot games** (exact `games_sources` list from upstream `games/meson.build`, unmodified `.scm` scripts; `template.scm` and `card-monkey.scm` are non-playable upstream files).
+---
 
-**Strict Phase 0 boundary:** **No frontend/GUI code in Phase 0.** Frontend implementation (Phase 1 macOS native AppKit) starts only after Phase 0 passes independent review and proves runtime compatibility with evidence.
+## 1. Objective & Scope Discipline
+Build the platform-independent headless C11 solitaire engine (`libbettersolitaire`), establish **GNU Guile 3.0.12** as a **permanent regression oracle**, implement the portable **s7 Scheme** backend with its Guile compatibility shim, and execute an automated verification suite (both independent host-invariant tests and cross-backend differential tests) across all **91 playable upstream AisleRiot games** (exact `games_sources` list from `upstream/aisleriot/games/meson.build`, unmodified `.scm` scripts; `template.scm` and `card-monkey.scm` are non-playable upstream files).
+
+**Strict Phase 0 boundary:** **No frontend/GUI code in Phase 0.** Frontend implementation (Phase 1 macOS native AppKit) begins only after Phase 0 passes independent review and produces verified compatibility evidence.
+
+---
 
 ## 2. Deliverables
-1. **Vendored `s7` runtime:** `third_party/s7/s7.c`, `third_party/s7/s7.h`, `third_party/s7/LICENSE` (0-clause BSD, fetched from Stanford CCRMA with recorded source URL and SHA-256).
-2. **Headless C11 engine (`src/engine/`):**
-   - `include/bs_engine.h` — clean UI-free C11 API per `docs/ENGINE-CONTRACT.md`
-   - `src/engine/bs_rng.c` — shared deterministic PRNG (identical across both backends)
-   - `src/engine/bs_engine.c` — slot storage, card encoding, state machine, canonical snapshot serializer
-   - `src/engine/bs_backend_guile.c` — permanent GNU Guile 3.0 backend (linked against Homebrew `guile-3.0`, loaded with `GUILE_AUTO_COMPILE=0` or `-Ono-letrectify` matching upstream `games/meson.build`)
-   - `src/engine/bs_backend_s7.c` + `src/scheme/s7_guile_shim.scm` — portable `s7` backend + Guile compatibility shim
-3. **Permanent Differential Test & Regression Harness (`tests/`):**
-   - `bs_oracle_runner` CLI: executes deterministic test scenarios against **both** `--backend guile` and `--backend s7` and diffs canonical state snapshots step-by-step.
-   - **Full-catalog smoke + transition suite (all 91 playable games per `games/meson.build`):**
-     - Loads every playable `.scm` file cleanly in isolation (verifying game switching never leaks state/globals).
-     - Deals deterministic seeds (e.g., 3 seeds per game across all 91 games), diffs initial board geometry, slot metadata, card stacks, score, statusbar, dealable/undo/redo flags, initial hint, and options list.
-     - Executes deterministic playout traces (clicks, double-clicks, legal drag-and-drop moves, explicit **illegal** drag/drop attempts verifying state rollback, deals, delayed-call drains, hints, undo/redo round-trips, and restart-game verification) and diffs canonical snapshots after **every single action** against the Guile oracle.
-   - **Deep behavioral test suites for flagship games + edge-case variants:**
-     - **Klondike** (standard + draw-3 option toggle + `athena`/`aunt-mary`/`gold-mine`/`saratoga` `primitive-load-path` variants + illegal moves + scoring + undo/redo + forced win/completion check)
-     - **FreeCell** (legal/illegal supermoves + `make-hash-table`/`hash-ref`/`hash-set!` hint engine + `sort` + `bakers-game` variant + undo/redo + game completion)
-     - **Spider** (1/2/4-suit options + `dealable` + completed suit removal + `spiderette`/`spider-three-decks`/`will-o-the-wisp` variants)
-     - **Non-R5RS edge-case games:** `osmosis` (`while`), `wall` (`[...]` square-bracket syntax + `delayed-call` + `filter`), `hamilton` (`(srfi srfi-1)` `every`/`filter`/`find`/`append-map`/`take-right`/`drop-right`), `eliminator` (`iota`/`make-list`), `maze` (`1+`/`1-`), `triple-peaks` (`integer-expt`), `kings-audience` (`delete`), `australian-patience` (`nil?`), `poker` (`sort`), `gaps`/`cruel`/`giant`/`golf`/`agnes`/`terrace` (`format` `~a`).
-4. **Cross-compilation verification (compile-only smoke):**
-   - Verify `libbettersolitaire` (with `s7` backend) compiles cleanly on macOS `arm64` (`clang -Wall -Wextra -Werror`) AND cross-compiles cleanly to `x86_64-windows-gnu` via `zig cc` (proving zero platform lock-in with zero extra runtime deps).
-5. **Compatibility Report (`docs/PHASE0-REPORT.md`):**
-   - Exact pass/fail table across all 91 playable games, total actions diffed against Guile oracle, any edge cases or incompatibilities discovered, and explicit runtime recommendation (`s7` vs fallback).
+1. **Vendored `s7` runtime (`third_party/s7/`):**
+   - `s7.c`, `s7.h`, `LICENSE` (0-clause BSD), and `UPSTREAM.md` pinning exact source URL (`https://ccrma.stanford.edu/software/snd/snd/s7.c` & `s7.h`), fetch UTC timestamp, s7 version banner, SHA-256 hashes, and exact C compile flags.
+2. **Headless C11 engine (`include/`, `src/engine/`, `src/scheme/`):**
+   - `include/bs_engine.h` — public C11 ABI implementing `docs/ENGINE-CONTRACT.md` verbatim.
+   - `src/engine/bs_rng.c` — pinned SplitMix64 + unbiased rejection-sampling PRNG shared identically by both backends (plus test-only RNG injection hook for fixed-fixture independent tests).
+   - `src/engine/bs_engine.c` — slot storage, bitmask card encoding, state machine, action transaction table, passive JSON snapshot serializer.
+   - `src/engine/bs_backend_guile.c` — permanent GNU Guile 3.0 backend (linked against Homebrew `guile-3.0`, per-game isolated module with fresh `api.scm` mutable bindings, `GUILE_AUTO_COMPILE=0` + empty `%load-compiled-path` so stale `.go` files cannot load).
+   - `src/engine/bs_backend_s7.c` + `src/scheme/s7_guile_shim.scm` — portable `s7` backend + Guile compatibility shim.
+3. **Independent Host-Truth Test Suite (`tests/test_host_invariants.c`):**
+   - Purpose: **Catch shared C bugs** that could otherwise pass identically in both `s7` and `Guile`!
+   - Derived directly from pinned `upstream/aisleriot/reference/` (`game.c`, `ar-card.h`, `board-noclutter.c`) using fixed fixtures / controlled RNG stream. Must explicitly verify:
+     1. Card rank/suit/face-up bitmask encoding and polarity (`#t` = face-up).
+     2. Bottom-to-top (C) ↔ top-to-bottom (Scheme) card order reversal on `add-slot`, `get-slot`, `set-cards-c!`, `move_cards`.
+     3. Deal dispatch: `do-deal-next-cards` symbol lookup (Klondike, Wall, Hamilton with 14-arg `set-lambda`) vs stock click (Spider returns `BS_UNAVAILABLE` on `bs_engine_deal` and deals via `bs_engine_click`).
+     4. Rejected drag & click behavior: `button-pressed` rejection preserves board; `button-released` rejection restores popped cards to `src_slot` and calls `discard-move` (without suppressing statusbar side effects); refused stock click still runs `test_end_of_game`.
+     5. `delayed-call` scheduling returns `#t`, GC-roots thunk, executes & chains cleanly, cancels on undo/restart/reload/failure, and triggers `test_end_of_game`.
+     6. Terminal state (`OVER` / `WON`) transition and undo/redo back into `RUNNING` and back into terminal state.
+     7. Restart invariants: restart after a rejected initial deal replays the exact accepted deal; restart after an undo leaving redo history clears `can_undo`/`can_redo` and blocks stale redo (`BS_UNAVAILABLE`).
+     8. **Negative self-test mode** (e.g., unit tests against an intentionally flipped card polarity or reversed deck order helper) proving the independent checks actually fail on shared-host regressions!
+4. **Permanent Cross-Backend Differential Runner (`tests/bs_oracle_runner.c`):**
+   - Replays the **exact same concrete input sequences** `(game_id, seed, action_list)` against both `--backend guile` and `--backend s7`.
+   - Compares **action `bs_status_t` return code, error presence, explicit hint/options outputs (at explicit trace steps, never inside passive snapshots), AND passive snapshots** after every single step!
+   - **Full-catalog gate (all 91 playable games):**
+     - Fixed seeds `{1, 2, 3}` per game across all 91 games (273 seeded sessions minimum).
+     - Deterministic trace generator (generated once per `(game_id, seed)` from the Guile oracle and replayed verbatim on both backends) exercising: initial deal snapshot, legal moves (click/double-click/drag-drop/deal as applicable), **at least one explicit illegal move** per game verifying identical rejection & rollback, delayed-call drains when scheduled, explicit hint query step, explicit options query step, undo/redo round-trip, and `restart_game` verification against the initial deal snapshot.
+     - Reports counts separately for: games passing, total actions executed, **observed successful transitions** (moves/clicks/deals that returned `BS_OK`), **explicit rejections** (`BS_REJECTED`), and **inapplicable actions** (`BS_UNAVAILABLE`). Every game must observe at least one non-trivial state transition or be explicitly categorized if a seed has zero legal openings (and verified on another seed).
+   - **Targeted flagship & edge-case behavioral fixtures:**
+     - **Klondike:** Draw-1 vs Draw-3 option change + restart geometry check, scoring, undo/redo, forced win completion, plus all 4 `primitive-load-path` variants (`athena`, `aunt-mary`, `gold-mine`, `saratoga`).
+     - **FreeCell:** Supermoves, illegal move rejection, explicit `get_hint` step exercising `make-hash-table`/`hash-ref`/`hash-set!` with **structural vector keys** and `sort` tie order, chained `delayed-call` autoplay + single undo verification, `bakers-game` variant, and game completion.
+     - **Spider:** 1/2/4-suit option toggle + restart, stock-click deal (verifying `bs_engine_deal` returns `BS_UNAVAILABLE`), `button-pressed` statusbar update, completed suit removal, plus all 3 variants (`spiderette`, `spider-three-decks`, `will-o-the-wisp`).
+     - **All non-R5RS / subtle edge-case games:**
+       - `gaps` (mutable `rows` vector inside `def-save-var` + undo/redo verifying deep vector copy!)
+       - `wall` (`[...]` square-bracket reader + `dealable?` returning a hint list + `delayed-call` reveal/removal + `filter`)
+       - `hamilton` (14-arg `set-lambda` + SRFI-1 `last`/`every`/`filter`/`find`/`append-map`/`take-right`/`drop-right` + value-returning `or-map`)
+       - `osmosis` (`while` returning `#f` on normal exit + `peek` variant)
+       - `ten-across` (explicit `set-slot-y-expansion!` spacing verified in snapshot `dy_set`/`dy`)
+       - `eliminator` (`iota`, `make-list`), `maze` (`1+`, `1-`), `triple-peaks` (`integer-expt`), `kings-audience` (`delete`), `australian-patience` (`nil?`), `poker` (`sort`), `cruel`/`giant`/`golf`/`agnes`/`terrace` (`format` `~a`).
+5. **Windows Cross-Compile Portability Check:**
+   - Cross-compile `libbettersolitaire` (`s7` backend) **and link a minimal `x86_64-windows-gnu` test `.exe`** via `zig cc -target x86_64-windows-gnu`, then inspect its PE import table (via `llvm-objdump -p` or Python PE parser) to confirm zero non-system DLL dependencies (only standard Windows system DLLs such as `KERNEL32.dll`, `msvcrt.dll`/`ucrtbase.dll` — zero GTK/GLib/Guile/MSYS DLLs).
+6. **Phase 0 Report (`docs/PHASE0-REPORT.md`):**
+   - Exact 91-game pass/fail matrix, action/transition/rejection telemetry, independent host-invariant results, ASan/UBSan + leak/GC stress results, Windows PE import inspection output, and runtime decision verdict.
+
+---
 
 ## 3. s7 Guile Compatibility Shim Specification (`src/scheme/s7_guile_shim.scm`)
-To run all 91 upstream playable `.scm` files **unmodified**, the `s7` backend must handle:
-1. **Isolated per-game environment:** Each `bs_engine_load_game` creates a fresh child environment inheriting the shim + `(aisleriot interface)` + `(aisleriot api)` (so `DECK`, `HISTORY`, `variable-list`, and game globals never leak between games).
-2. **Module forms:** `(define-module ...)`, `(use-modules ...)` (no-op / load dependencies), `(define-public ...)`, `(defmacro-public ...)`, `(fluid-set! ...)`.
-3. **Reader syntax:** Square brackets `[...]` treated identically to `(...)` (used in `wall.scm` — note: verify whether `s7` accepts `[...]` natively or requires a reader/preprocessor transform).
-4. **Macro & undo reflection:** `def-save-var` (`defmacro-public`) + `(current-module)` + `eval` + `copy-tree` used by `save-variables` / `restore-variables` in `api.scm:847-862`! (Critical: ensure `save-variables` deep-copies lists/vectors and `restore-variables` mutates the game's environment bindings cleanly!)
-5. **`primitive-load-path`:** Loads `<name>.scm` from `games_dir` into the active game environment (used by 9 variant games).
-6. **Non-R5RS helpers (~23):**
+To run all 91 upstream playable `.scm` files **unmodified**, the `s7` backend must implement and verify:
+1. **Isolated per-game environment:** Fresh child environment per `bs_engine_load_game` with its own copy of `api.scm` mutable globals; `eval` with `(current-module)` targets the active game environment; `primitive-load-path` evaluates base games in that same active game environment.
+2. **Module/syntax forms:** `(define-module ...)`, `(use-modules ...)`, `(define-public ...)`, `(defmacro-public ...)`, `(fluid-set! ...)`, `[...]` square-bracket reader equivalence (`wall.scm`).
+3. **Deep undo/redo cloning:** `copy-tree` MUST recursively clone **both pairs AND vectors** (verified in Guile 3.0.12 for `gaps.scm`'s mutable `rows` vector!).
+4. **Exact non-R5RS helper semantics:**
    - `1+`, `1-`, `integer-expt`, `nil?`
-   - `and-map`, `or-map`, `filter`, `find`, `every`, `any`, `append-map`, `delete`, `iota`, `make-list`, `list-head`, `take-right`, `drop-right`, `list-set!`
-   - `sort` (note Guile arg order: `(sort list less?)`!)
-   - `make-hash-table`, `hash-ref`, `hash-set!` (structural `equal?` key semantics matching Guile's `hash-ref`/`hash-set!` in `freecell.scm`!)
-   - `while` macro (`(while cond body ...)`)
-   - `format` (supporting `(format #f fmt arg ...)` with `~a`, `~s`, `~%`, `~~`)
-   - `gettext` / `G_` (identity pass-through for English strings in Phase 0)
-   - `number->locale-string` (integer/number to UTF-8 string)
-   - `copy-tree` (deep copy of pairs/lists)
+   - `and-map` / `or-map` (must return the actual truthy/last value like Guile, NOT coerced `#t`, verified on `hamilton.scm`!)
+   - SRFI-1: `last`, `every`, `any`, `filter`, `find`, `append-map`, `delete`, `iota`, `make-list`, `list-head`, `take-right`, `drop-right`, `list-set!`
+   - `sort`: `(sort lst less?)` with stable merge-sort tie order matching Guile (`freecell.scm`, `poker.scm`).
+   - `make-hash-table` / `hash-ref` / `hash-set!`: structural `equal?` key lookup including **vector keys** (`freecell.scm`).
+   - `while`: `(while cond body ...)` returning **`#f`** on normal loop exit (verified in Guile 3.0.12 for `osmosis.scm`).
+   - `format`: `(format #f fmt arg ...)` supporting `~a`, `~s`, `~%`, `~~`.
+   - `gettext` / `G_` (identity pass-through in Phase 0), `number->locale-string` (number -> UTF-8 string).
 
-## 4. Definition of Done (Phase 0)
-- **Outcome:** Headless C11 engine + permanent Guile 3.0.12 oracle + portable `s7` backend built and verified on local macOS (`arm64`) with zero modifications to `upstream/aisleriot/games/*.scm`.
-- **Accountable Owner:** Chief of Staff (delegated under Sol 6.2 High supervisor).
-- **Acceptance Authority:** Independent code & evidence review by **Opus 5.5 High** (`claude`), plus Chief post-delivery verification in a clean build.
-- **Concrete Acceptance Checks:**
-  1. **Clean builds:** Both `s7` and `guile` backends compile cleanly on macOS `arm64` with `clang -std=c11 -Wall -Wextra` (zero warnings in project code); `s7` engine compiles cleanly to `x86_64-windows-gnu` via `zig cc`.
-  2. **Upstream immutability:** `git diff` shows zero edits inside `upstream/aisleriot/`.
-  3. **91/91 catalog differential gate:** Every one of the 91 playable upstream games loads, deals deterministically, executes multi-step action traces (legal moves, illegal moves with verified rollback, clicks/double-clicks/deals, hints, undo/redo, restart, delayed-call drains), and produces **zero snapshot diffs** between `s7` and the `Guile 3.0.12` oracle — OR any failure is explicitly documented with exact game/action reproduction as a gate decision (never silently skipped or weakened).
-  4. **Deep flagship & edge-case tests pass:** Klondike (with options & variants), FreeCell (with hash-table hint engine & variant), Spider (with suit options & variants), plus all 10 non-R5RS edge-case games pass dedicated transition, scoring, undo/redo, illegal-move, and game-completion assertions on both backends.
-  5. **Memory/hygiene:** Zero crashes/leaks under macOS AddressSanitizer (`-fsanitize=address,undefined`) on the `s7` test suite (and multi-game reload stress test switching across all 91 playable games in one engine instance).
-  6. **Permanent oracle preserved:** `make test-oracle` (or equivalent single command) remains permanently runnable in the repo for all future phases.
-- **Explicit Limits:** No GUI/AppKit/Win32 code in Phase 0; no patching upstream `.scm` files; economical supervisor judgment per D270.
+---
+
+## 4. Definition of Done & Unambiguous Release Gate (Phase 0)
+- **Outcome:** Headless C11 engine + permanent Guile 3.0.12 oracle + portable `s7` backend built and verified on local macOS (`arm64`) with zero modifications to `upstream/aisleriot/`.
+- **Accountable Owner:** Chief of Staff (supervised by **Sol 6.2 High**).
+- **Acceptance Authority:** Independent review by **Opus 5.5 High** (`claude`), plus Chief post-delivery verification in a clean build.
+- **Hard Acceptance Checks (ALL required for `s7` acceptance):**
+  1. **Upstream immutability:** `cd upstream/aisleriot && shasum -a 256 -c MANIFEST.sha256` passes 168/168 (`OK`).
+  2. **Clean builds & pinned s7:** `third_party/s7/UPSTREAM.md` pins URL/version/SHA-256/0BSD license; both `s7` and `guile` targets compile cleanly on macOS `arm64` with `clang -std=c11 -Wall -Wextra -Werror` on project sources (excluding vendored `s7.c` warnings if isolated in its own TU).
+  3. **Independent host-invariant suite passes 100%** (including negative self-tests proving shared C regressions are caught).
+  4. **91/91 differential catalog gate passes 100%:** Every one of the 91 playable games passes seeded deals, multi-step transition traces, illegal-move rollback, hints, options, undo/redo, and restart with **0 diffs** between `s7` and `Guile 3.0.12`, plus all targeted flagship (`klondike`, `freecell`, `spider`) and edge-case (`gaps`, `wall`, `hamilton`, `osmosis`, `ten-across`, etc.) fixtures pass 100%. **If ANY game fails on `s7`, Phase 0 does NOT pass `s7` acceptance—instead it stops and triggers an explicit runtime fallback decision (Chief/XO/Lee).**
+  5. **Memory, leak & GC stress checks pass:** Zero errors under `-fsanitize=address,undefined` on the `s7` test suite, clean macOS leak check (`leaks --atExit -- ...`), AND explicit GC stress tests covering (a) sequential reload & play across all 91 games in a single engine instance and (b) repeated `delayed-call` scheduling, execution, chaining, and cancellation.
+  6. **Windows PE portability check passes:** Minimal `x86_64-windows-gnu` consumer links cleanly via `zig cc` and PE import inspection confirms only standard Windows system DLLs.
+  7. **Permanent oracle preserved:** Single reproducible command (`make test-all` / `make test-oracle`) remains permanently runnable in the repo for Phases 1–3.
+- **Explicit Limits:** No GUI/AppKit/Win32 UI code in Phase 0; zero edits under `upstream/aisleriot/`; economical supervisor judgment per D270.

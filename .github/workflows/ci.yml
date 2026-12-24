@@ -1,0 +1,65 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  linux:
+    runs-on: ubuntu-latest
+    env:
+      # GNU make predefines CC=cc, so set clang explicitly. _DEFAULT_SOURCE
+      # exposes POSIX APIs such as setenv() under -std=c11 on glibc.
+      CC: clang -D_DEFAULT_SOURCE
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            clang \
+            make \
+            pkg-config \
+            guile-3.0-dev \
+            libsdl2-dev \
+            librsvg2-bin \
+            python3 \
+            perl \
+            xz-utils
+
+      - name: Install Zig 0.14.1
+        run: |
+          curl -fsSL -o /tmp/zig.tar.xz \
+            https://ziglang.org/download/0.14.1/zig-x86_64-linux-0.14.1.tar.xz
+          echo "24aeeec8af16c381934a6cd7d95c807a8cb2cf7df9fa40d359aa884195c4716c  /tmp/zig.tar.xz" \
+            | sha256sum -c
+          sudo mkdir -p /opt/zig
+          sudo tar -xJf /tmp/zig.tar.xz -C /opt/zig --strip-components=1
+          echo "/opt/zig" >> "$GITHUB_PATH"
+
+      - name: Build C11 engine and host test binaries
+        run: make -j"$(nproc)"
+
+      - name: Run headless Linux-compatible tests
+        run: |
+          set -euo pipefail
+          make test-manifest
+          make test-invariants
+          make test-oracle
+          make test-gc-stress
+          make test-asan
+          make test-layout
+          make test-png
+          make test-linux-ui
+          make linux-native
+          make test-win32-pe
+          make win32
+          make test-win32
+          make linux
+          make test-linux
